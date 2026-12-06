@@ -1,0 +1,175 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidLayout(layoutId) {
+      return layoutId is string
+        && layoutId.size() >= 6
+        && layoutId.size() <= 16
+        && layoutId in ['us-ansi', 'pt-br-abnt2', 'iso-uk', 'us-dvorak'];
+    }
+
+    function isValidActRoman(actIndex, actRoman) {
+      return actRoman is string
+        && actRoman.size() >= 1
+        && actRoman.size() <= 3
+        && (
+          (actIndex == 0 && actRoman == 'I') ||
+          (actIndex == 1 && actRoman == 'II') ||
+          (actIndex == 2 && actRoman == 'III') ||
+          (actIndex == 3 && actRoman == 'IV') ||
+          (actIndex == 4 && actRoman == 'V') ||
+          (actIndex == 5 && actRoman == 'VI')
+        );
+    }
+
+    function isValidOutcome(outcome) {
+      return outcome is string
+        && outcome.size() >= 6
+        && outcome.size() <= 7
+        && outcome in ['victory', 'defeat'];
+    }
+
+    // Validation Blueprint synchronized verbatim with firebase-blueprint.json
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll([
+          'userId',
+          'playerName',
+          'score',
+          'wpm',
+          'accuracy',
+          'maxCombo',
+          'actIndex',
+          'actRoman',
+          'layoutId',
+          'outcome',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'playerName',
+          'score',
+          'wpm',
+          'accuracy',
+          'maxCombo',
+          'actIndex',
+          'actRoman',
+          'layoutId',
+          'outcome',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.playerName is string
+        && data.playerName.size() >= 2
+        && data.playerName.size() <= 24
+        && data.playerName.matches('^[a-zA-Z0-9À-ÿ _.\\-]+$')
+        && data.score is int
+        && data.score >= 0
+        && data.score <= 10000000
+        && data.wpm is int
+        && data.wpm >= 0
+        && data.wpm <= 350
+        && data.accuracy is int
+        && data.accuracy >= 0
+        && data.accuracy <= 100
+        && data.maxCombo is int
+        && data.maxCombo >= 0
+        && data.maxCombo <= 10000
+        && data.actIndex is int
+        && data.actIndex >= 0
+        && data.actIndex <= 5
+        && isValidActRoman(data.actIndex, data.actRoman)
+        && isValidLayout(data.layoutId)
+        && isValidOutcome(data.outcome)
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function matchesDeterministicSlot(entryId, data) {
+      return entryId == (request.auth.uid + '_act_' + string(data.actIndex));
+    }
+
+    // Global Public Leaderboard Collection (Zero PII)
+    match /leaderboardEntries/{entryId} {
+      // Allow checking existence of a valid slot or reading an explicit public record
+      allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
+
+      // Bounded list queries explicitly validated on resource.data
+      allow list: if request.query.limit != null
+        && request.query.limit <= 50
+        && (existing().wpm >= 0 || existing().score >= 0 || existing().accuracy >= 0);
+
+      // Create: Auth -> Static Validation -> Deterministic Slot & Server Timestamps
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidLeaderboardEntry(incoming())
+        && matchesDeterministicSlot(entryId, incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Action-Based Update: Validation helper wraps entire update logic; immutable audit fields locked
+      allow update: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidLeaderboardEntry(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().actIndex == existing().actIndex
+        && incoming().actRoman == existing().actRoman
+        && incoming().isPublic == existing().isPublic
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && matchesDeterministicSlot(entryId, incoming())
+        && (
+          // Action: Update personal best record or display nickname
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'playerName',
+            'score',
+            'wpm',
+            'accuracy',
+            'maxCombo',
+            'layoutId',
+            'outcome',
+            'updatedAt'
+          ])
+        );
+
+      // Owner can delete their own public leaderboard entry
+      allow delete: if isVerifiedUser()
+        && isValidId(entryId)
+        && existing().userId == request.auth.uid;
+    }
+  }
+}

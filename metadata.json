@@ -1,0 +1,6 @@
+{
+  "name": "CARILLON — A Forja dos Sinos",
+  "description": "Jogo indie de ação rítmica e digitação tátil com física mecânica, áudio procedural dinâmico, chefões autômatos e suporte real a US-ANSI, ABNT2, ISO-UK e Dvorak.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,11 +1,34 @@
-<div align="center">
+# CARILLON — A Forja dos Sinos
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Jogo indie de ação rítmica e digitação tátil (*touch typing*) com áudio procedural, 6 Atos progressivos, suporte real a layouts físicos (`US-ANSI`, `PT-BR ABNT2`, `ISO-UK` e `US-Dvorak`) e Ranking Global via Firebase Firestore.
 
-  <h1>Built with AI Studio</h2>
+## Publicar no GitHub Pages
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+O projeto já está configurado com caminhos relativos (`base: './'`), geração automática de `.nojekyll` e `404.html` no build e pipeline pronto em `.github/workflows/deploy-pages.yml`.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+1. Envie o repositório para o GitHub na branch `main` (ou `master`).
+2. No GitHub, abra **Settings → Pages**.
+3. Em **Build and deployment → Source**, selecione **GitHub Actions**.
+4. Aguarde o workflow **Deploy CARILLON to GitHub Pages** finalizar (ou dispare manualmente na aba **Actions**).
 
-</div>
+### Ativar o Login com Google no Ranking Global
+
+Para permitir que jogadores publiquem recordes com conta Google no endereço do GitHub Pages:
+
+1. Acesse o [Firebase Console](https://console.firebase.google.com/) do projeto configurado em `firebase-applet-config.json`.
+2. Vá em **Authentication → Settings → Authorized domains**.
+3. Clique em **Add domain** e adicione `<seu-usuario>.github.io` (ou seu domínio customizado).
+
+## Rodar localmente
+
+```bash
+npm install
+npm run dev
+```
+
+Para gerar o pacote estático de produção:
+
+```bash
+npm run build
+npm run preview
+```

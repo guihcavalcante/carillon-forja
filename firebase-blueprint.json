@@ -1,0 +1,103 @@
+{
+  "entities": {
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public personal-best touch-typing record per authenticated player and campaign act, containing zero PII.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the player who owns this record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "description": "Public display nickname shown on the global leaderboard.",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9À-ÿ _.\\-]+$"
+        },
+        "score": {
+          "type": "number",
+          "description": "Total integer score achieved in the run (0 to 10000000)."
+        },
+        "wpm": {
+          "type": "number",
+          "description": "Words per minute achieved in the run (0 to 350)."
+        },
+        "accuracy": {
+          "type": "number",
+          "description": "Keystroke accuracy percentage (0 to 100)."
+        },
+        "maxCombo": {
+          "type": "number",
+          "description": "Longest consecutive accurate keystroke streak (0 to 10000)."
+        },
+        "actIndex": {
+          "type": "number",
+          "description": "Zero-based campaign act index (0 to 5)."
+        },
+        "actRoman": {
+          "type": "string",
+          "description": "Roman numeral label for the campaign act.",
+          "enum": ["I", "II", "III", "IV", "V", "VI"],
+          "minLength": 1,
+          "maxLength": 3
+        },
+        "layoutId": {
+          "type": "string",
+          "description": "Physical keyboard layout used during the run.",
+          "enum": ["us-ansi", "pt-br-abnt2", "iso-uk", "us-dvorak"],
+          "minLength": 6,
+          "maxLength": 16
+        },
+        "outcome": {
+          "type": "string",
+          "description": "Run completion outcome.",
+          "enum": ["victory", "defeat"],
+          "minLength": 6,
+          "maxLength": 7
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Explicit public visibility flag always true for global leaderboard records."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the record was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the record was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "playerName",
+        "score",
+        "wpm",
+        "accuracy",
+        "maxCombo",
+        "actIndex",
+        "actRoman",
+        "layoutId",
+        "outcome",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/leaderboardEntries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardEntry"
+      },
+      "description": "Global public leaderboard entries keyed deterministically as {userId}_act_{actIndex}. Zero PII stored."
+    }
+  }
+}
