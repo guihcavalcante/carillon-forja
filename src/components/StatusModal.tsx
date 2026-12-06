@@ -15,6 +15,10 @@ import {
   sanitizePlayerName,
 } from '../firebase/leaderboardValidation';
 import { PublishResult } from '../firebase/leaderboardService';
+import {
+  parseFirebaseError,
+  ParsedFirebaseError,
+} from '../firebase/errorHandling';
 
 interface StatusModalProps {
   mode: 'paused' | 'gameover';
@@ -54,7 +58,8 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   );
   const [publishing, setPublishing] = useState<boolean>(false);
   const [publishResult, setPublishResult] = useState<PublishResult | null>(null);
-  const [publishError, setPublishError] = useState<string | null>(null);
+  const [publishError, setPublishError] = useState<ParsedFirebaseError | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState<boolean>(false);
 
   useEffect(() => {
     if (!nickname && (savedNickname || user?.displayName)) {
@@ -156,18 +161,23 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     if (!canSubmit || publishing) return;
     const cleaned = sanitizePlayerName(nickname || user?.displayName || '');
     if (cleaned && !isValidPlayerName(cleaned)) {
-      setPublishError(
-        `Use entre ${PLAYER_NAME_MIN} e ${PLAYER_NAME_MAX} caracteres (letras, números, espaço, _ . -).`
-      );
+      setPublishError({
+        code: null,
+        message: `Use entre ${PLAYER_NAME_MIN} e ${PLAYER_NAME_MAX} caracteres (letras, números, espaço, _ . -).`,
+        isUnauthorizedDomain: false,
+        currentHostname: null,
+        consoleAuthSettingsUrl: '',
+      });
       return;
     }
     setPublishing(true);
     setPublishError(null);
+    setCopiedDomain(false);
     try {
       const res = await onPublishScore(cleaned);
       setPublishResult(res);
     } catch (err) {
-      setPublishError(err instanceof Error ? err.message : 'Falha ao publicar no ranking.');
+      setPublishError(parseFirebaseError(err));
     } finally {
       setPublishing(false);
     }
@@ -297,9 +307,40 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           )}
 
           {publishError && (
-            <p className="text-xs text-[#E05344]" role="alert">
-              {publishError}
-            </p>
+            <div
+              role="alert"
+              className="rounded-lg bg-[#1F1518] border border-[#E05344]/40 px-3 py-2.5 flex flex-col gap-2 text-xs"
+            >
+              <p className="text-[#F4B4AC] leading-relaxed">{publishError.message}</p>
+              {publishError.isUnauthorizedDomain && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {publishError.currentHostname && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard
+                          ?.writeText(publishError.currentHostname!)
+                          .then(() => setCopiedDomain(true))
+                          .catch(() => {});
+                      }}
+                      className="px-2.5 py-1 rounded bg-[#2B1D20] hover:bg-[#3A272B] border border-[#E05344]/40 font-mono text-[11px] text-[#F2ECE0] cursor-pointer"
+                    >
+                      {copiedDomain
+                        ? `Copiado: ${publishError.currentHostname}`
+                        : `Copiar domínio: ${publishError.currentHostname}`}
+                    </button>
+                  )}
+                  <a
+                    href={publishError.consoleAuthSettingsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded bg-[#D4A855] hover:bg-[#E5BC6B] text-[#111318] font-bold text-[11px] whitespace-nowrap"
+                  >
+                    Autorizar no Firebase Console
+                  </a>
+                </div>
+              )}
+            </div>
           )}
         </div>
 

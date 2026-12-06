@@ -1,4 +1,5 @@
 import React from 'react';
+import { Settings } from 'lucide-react';
 import { GuideMode } from './DiegeticKeyboard';
 
 export interface HudSnapshot {
@@ -30,6 +31,7 @@ interface GameHudProps {
   guideMode: GuideMode;
   onToggleMute: () => void;
   onCycleGuide: () => void;
+  onOpenSettings: () => void;
   onPause: () => void;
   onCarriageReturn: () => void;
 }
@@ -100,6 +102,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   guideMode,
   onToggleMute,
   onCycleGuide,
+  onOpenSettings,
   onPause,
   onCarriageReturn,
 }) => {
@@ -270,6 +273,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <path d="M15.5 8.5a5 5 0 010 7M18.5 5.5a9 9 0 010 13" strokeLinecap="round" />
               </svg>
             )}
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenSettings();
+            }}
+            aria-label="Configurações"
+            title="Configurações"
+            className="w-9 h-9 rounded-md bg-[#181C26] hover:bg-[#232938] border border-[#B8925A]/30 flex items-center justify-center text-[#D7D0C3] hover:text-[#F2CF83] transition-colors cursor-pointer"
+          >
+            <Settings className="w-4 h-4" aria-hidden="true" />
           </button>
 
           <button

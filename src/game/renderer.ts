@@ -6,6 +6,13 @@ import {
   GameEngineState,
   GameEvent,
 } from './engine';
+import {
+  CANVAS_PALETTES,
+  CanvasPaletteId,
+  ParticleDensity,
+  ShakeIntensity,
+  getShakeScale,
+} from './settings';
 
 interface PooledParticle {
   active: boolean;
@@ -43,6 +50,20 @@ export class CarillonRenderer {
   private bgCacheW = 0;
   private bgCacheH = 0;
   private bgCacheTitle = false;
+  private bgCachePalette: CanvasPaletteId = 'obsidian-brass';
+  private canvasPalette: CanvasPaletteId = 'obsidian-brass';
+  private shakeIntensity: ShakeIntensity = 'normal';
+  private particleDensity: ParticleDensity = 'high';
+
+  public setVisualSettings(settings: {
+    canvasPalette: CanvasPaletteId;
+    shakeIntensity: ShakeIntensity;
+    particleDensity: ParticleDensity;
+  }) {
+    this.canvasPalette = settings.canvasPalette;
+    this.shakeIntensity = settings.shakeIntensity;
+    this.particleDensity = settings.particleDensity;
+  }
 
   constructor() {
     this.particles = Array.from({ length: PARTICLE_POOL_SIZE }, () => ({
@@ -74,7 +95,8 @@ export class CarillonRenderer {
       this.bgCacheCanvas &&
       this.bgCacheW === width &&
       this.bgCacheH === height &&
-      this.bgCacheTitle === isTitle
+      this.bgCacheTitle === isTitle &&
+      this.bgCachePalette === this.canvasPalette
     ) {
       return;
     }
@@ -87,7 +109,9 @@ export class CarillonRenderer {
     this.bgCacheW = width;
     this.bgCacheH = height;
     this.bgCacheTitle = isTitle;
+    this.bgCachePalette = this.canvasPalette;
 
+    const palette = CANVAS_PALETTES[this.canvasPalette] ?? CANVAS_PALETTES['obsidian-brass'];
     const bctx = this.bgCacheCanvas.getContext('2d');
     if (!bctx) return;
     const bgGrad = bctx.createRadialGradient(
@@ -98,9 +122,9 @@ export class CarillonRenderer {
       height * 0.5,
       Math.max(width, height) * 0.85
     );
-    bgGrad.addColorStop(0, '#1B202C');
-    bgGrad.addColorStop(0.55, '#13161E');
-    bgGrad.addColorStop(1, '#0B0D12');
+    bgGrad.addColorStop(0, palette.bgInner);
+    bgGrad.addColorStop(0.55, palette.bgMid);
+    bgGrad.addColorStop(1, palette.bgOuter);
     bctx.fillStyle = bgGrad;
     bctx.fillRect(0, 0, width, height);
   }
@@ -130,11 +154,13 @@ export class CarillonRenderer {
   }
 
   public emitFromEvents(events: GameEvent[]) {
+    const densityMult = this.particleDensity === 'reduced' ? 0.45 : 1;
     for (const ev of events) {
       const x = ev.x ?? 500;
       const y = ev.y ?? 320;
       if (ev.type === 'key_hit') {
-        for (let i = 0; i < 6; i++) {
+        const hitCount = Math.max(2, Math.round(6 * densityMult));
+        for (let i = 0; i < hitCount; i++) {
           const a = Math.random() * Math.PI * 2;
           const sp = 55 + Math.random() * 140;
           this.spawnParticle(
@@ -149,7 +175,8 @@ export class CarillonRenderer {
           );
         }
       } else if (ev.type === 'enemy_ko' || ev.type === 'armor_crack') {
-        const count = ev.type === 'enemy_ko' ? 20 : 12;
+        const baseCount = ev.type === 'enemy_ko' ? 20 : 12;
+        const count = Math.max(5, Math.round(baseCount * densityMult));
         const mainColor =
           ev.archetype === 'spark'
             ? '#45B89A'
@@ -281,14 +308,17 @@ export class CarillonRenderer {
     }
 
     // Ambient floating brass dust motes across full viewport
-    for (const m of this.motes) {
+    const palette = CANVAS_PALETTES[this.canvasPalette] ?? CANVAS_PALETTES['obsidian-brass'];
+    const moteLimit = this.particleDensity === 'reduced' ? 16 : this.motes.length;
+    for (let i = 0; i < moteLimit; i++) {
+      const m = this.motes[i];
       m.y += (m.vy * dt) / Math.max(400, height);
       m.x += (m.vx * dt) / Math.max(600, width);
       if (m.y < -0.02) m.y = 1.02;
       if (m.x < -0.02) m.x = 1.02;
       if (m.x > 1.02) m.x = -0.02;
       const pulse = 0.65 + 0.35 * Math.sin(this.astrolabeAngle * 6 + m.phase);
-      ctx.fillStyle = `rgba(212, 168, 85, ${(m.alpha * pulse).toFixed(3)})`;
+      ctx.fillStyle = `rgba(${palette.moteRgb}, ${(m.alpha * pulse).toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(m.x * width, m.y * height, m.r, 0, Math.PI * 2);
       ctx.fill();
@@ -300,8 +330,8 @@ export class CarillonRenderer {
     const offsetX = (width - ARENA_WIDTH * scale) * 0.5 + width * this.titleCenterOffset;
     const offsetY = (playAreaH - ARENA_HEIGHT * scale) * 0.5;
 
-    // Trauma-squared screen shake
-    const shakeMag = state.trauma * state.trauma * 14;
+    // Trauma-squared screen shake (respects user intensity setting)
+    const shakeMag = state.trauma * state.trauma * 14 * getShakeScale(this.shakeIntensity);
     const shakeX = shakeMag > 0.1 ? (Math.random() * 2 - 1) * shakeMag : 0;
     const shakeY = shakeMag > 0.1 ? (Math.random() * 2 - 1) * shakeMag : 0;
 

@@ -1,20 +1,26 @@
 import React, { useState } from 'react';
+import { Music, Settings } from 'lucide-react';
 import {
   KEYBOARD_LAYOUTS,
   LAYOUT_ORDER,
   LayoutId,
 } from '../game/layouts';
 import { ACTS, getHomingKeysLabel } from '../game/curriculum';
+import { THEME_BY_ID, ThemeId } from '../audio/themes';
 
 interface TitleOverlayProps {
   layoutId: LayoutId;
   selectedAct: number;
   highestUnlockedAct: number;
   bestScore: number;
+  activeThemeId: ThemeId;
+  musicEnabled: boolean;
   onSelectLayout: (layout: LayoutId) => void;
   onSelectAct: (actIndex: number) => void;
   onStart: (actIndex?: number) => void;
   onOpenLeaderboard: () => void;
+  onOpenAudioArchive: () => void;
+  onOpenSettings: () => void;
 }
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
@@ -22,17 +28,50 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   selectedAct,
   highestUnlockedAct,
   bestScore,
+  activeThemeId,
+  musicEnabled,
   onSelectLayout,
   onSelectAct,
   onStart,
   onOpenLeaderboard,
+  onOpenAudioArchive,
+  onOpenSettings,
 }) => {
   const [showActs, setShowActs] = useState(false);
   const currentLayout = KEYBOARD_LAYOUTS[layoutId];
   const activeAct = ACTS[selectedAct] ?? ACTS[0];
+  const activeTheme = THEME_BY_ID[activeThemeId] ?? THEME_BY_ID['industrial-forge'];
 
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between pointer-events-none px-8 py-8 md:px-14 md:py-10">
+      {/* Top-Right Horological Utility Controls: Audio Archive & Settings Gear */}
+      <div className="flex items-center justify-end gap-2 pointer-events-auto">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onOpenAudioArchive();
+          }}
+          className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#161922]/90 hover:bg-[#222736] border border-[#B8925A]/35 text-xs font-semibold text-[#F2ECE0] transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#F2CF83]"
+        >
+          <Music className="w-4 h-4 text-[#D4A855] shrink-0" aria-hidden="true" />
+          <span>Arquivo de Áudio</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onOpenSettings();
+          }}
+          aria-label="Configurações"
+          title="Configurações"
+          className="w-10 h-10 rounded-lg bg-[#161922]/90 hover:bg-[#222736] border border-[#B8925A]/35 flex items-center justify-center text-[#D7D0C3] hover:text-[#F2CF83] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[#F2CF83]"
+        >
+          <Settings className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </div>
+
       {/* Main Left-Anchored Negative-Space Composition */}
       <div className="flex-1 flex items-center">
         <div className="pointer-events-auto max-w-[460px] w-full flex flex-col gap-6">
@@ -157,16 +196,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             </div>
           </div>
 
-          {/* Selected Act Quiet Context */}
-          <div className="flex items-center justify-between border-t border-b border-[#B8925A]/20 py-3 text-sm">
-            <div className="flex flex-col">
+          {/* Selected Act & Active Theme Quiet Context */}
+          <div className="flex items-center justify-between border-t border-b border-[#B8925A]/20 py-3 text-sm gap-4">
+            <div className="flex flex-col min-w-0">
               <span className="text-xs text-[#ABA395]">
                 Ato {activeAct.roman} · {activeAct.subtitle}
               </span>
               <span className="font-semibold text-[#F2ECE0]">{activeAct.title}</span>
+              <span className="text-[11px] text-[#968E80] mt-0.5 truncate">
+                Tema: {activeTheme.name} · Música {musicEnabled ? 'ativa' : 'desligada'}
+              </span>
             </div>
             {bestScore > 0 && (
-              <div className="text-right">
+              <div className="text-right shrink-0">
                 <span className="block text-[11px] text-[#ABA395]">Recorde</span>
                 <span className="font-mono font-bold text-[#F2CF83] tabular-nums">
                   {bestScore.toLocaleString('pt-BR')}

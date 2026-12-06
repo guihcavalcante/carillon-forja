@@ -8,7 +8,11 @@ import {
   LeaderboardEntryRecord,
   LeaderboardMetric,
 } from '../firebase/leaderboardValidation';
-import { extractReadableFirebaseError } from '../firebase/errorHandling';
+import {
+  extractReadableFirebaseError,
+  parseFirebaseError,
+  ParsedFirebaseError,
+} from '../firebase/errorHandling';
 import { ACTS } from '../game/curriculum';
 import { KEYBOARD_LAYOUTS } from '../game/layouts';
 
@@ -42,6 +46,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   const [entries, setEntries] = useState<LeaderboardEntryRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<ParsedFirebaseError | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState<boolean>(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const loadLeaderboard = useCallback(async () => {
@@ -91,11 +97,21 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   };
 
   const handleSignInClick = async () => {
-    setErrorMsg(null);
+    setAuthError(null);
+    setCopiedDomain(false);
     try {
       await onSignIn();
     } catch (err) {
-      setErrorMsg(extractReadableFirebaseError(err));
+      setAuthError(parseFirebaseError(err));
+    }
+  };
+
+  const handleCopyHostname = async (hostname: string) => {
+    try {
+      await navigator.clipboard.writeText(hostname);
+      setCopiedDomain(true);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts
     }
   };
 
@@ -167,6 +183,49 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Dedicated Auth Error Banner (never hides leaderboard table) */}
+        {authError && (
+          <div
+            role="alert"
+            className="rounded-lg bg-[#1F1518] border border-[#E05344]/45 px-4 py-3 flex flex-col gap-2 text-xs"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-[#F4B4AC] leading-relaxed">{authError.message}</p>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                className="text-[#ABA395] hover:text-[#F2ECE0] font-semibold cursor-pointer shrink-0"
+              >
+                Fechar
+              </button>
+            </div>
+
+            {authError.isUnauthorizedDomain && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {authError.currentHostname && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyHostname(authError.currentHostname!)}
+                    className="px-2.5 py-1.5 rounded bg-[#2B1D20] hover:bg-[#3A272B] border border-[#E05344]/40 font-mono text-[11px] text-[#F2ECE0] cursor-pointer"
+                  >
+                    {copiedDomain
+                      ? `Copiado: ${authError.currentHostname}`
+                      : `Copiar domínio: ${authError.currentHostname}`}
+                  </button>
+                )}
+                <a
+                  href={authError.consoleAuthSettingsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded bg-[#D4A855] hover:bg-[#E5BC6B] text-[#111318] font-bold text-[11px] whitespace-nowrap"
+                >
+                  Abrir Firebase Authorized Domains
+                </a>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Controls: Metric Tabs + Act Filter */}
         <div className="flex flex-wrap items-center justify-between gap-3">

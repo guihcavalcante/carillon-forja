@@ -17,7 +17,13 @@ import {
 import { LayoutId, LAYOUT_ORDER } from './game/layouts';
 import { ACTS } from './game/curriculum';
 import { CarillonRenderer } from './game/renderer';
+import {
+  DEFAULT_USER_SETTINGS,
+  UserSettings,
+  normalizeUserSettings,
+} from './game/settings';
 import { SoundEngine } from './audio/soundEngine';
+import { ThemeId, ThemeSelectionMode, resolveActiveThemeId } from './audio/themes';
 import { auth } from './firebase/config';
 import {
   publishLeaderboardScore,
@@ -25,14 +31,36 @@ import {
   signInWithGoogle,
   signOutPlayer,
 } from './firebase/leaderboardService';
-import { extractReadableFirebaseError } from './firebase/errorHandling';
 import { TitleOverlay } from './components/TitleOverlay';
 import { GameHud, HudSnapshot } from './components/GameHud';
 import { DiegeticKeyboard, GuideMode } from './components/DiegeticKeyboard';
 import { StatusModal } from './components/StatusModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
+import { AudioArchiveModal } from './components/AudioArchiveModal';
+import { SettingsModal } from './components/SettingsModal';
 
 const STORAGE_KEY = 'carillon_save_v1';
+const SETTINGS_STORAGE_KEY = 'carillon_settings_v1';
+
+function loadUserSettings(): UserSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (raw) {
+      return normalizeUserSettings(JSON.parse(raw) as Partial<UserSettings>);
+    }
+  } catch {
+    // Ignore storage access failures
+  }
+  return { ...DEFAULT_USER_SETTINGS };
+}
+
+function persistUserSettings(settings: UserSettings) {
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 interface SavedProgress {
   layoutId: LayoutId;
@@ -165,6 +193,12 @@ export default function App() {
     Record<string, 'hit' | 'miss' | 'neutral'>
   >({});
 
+  // User Audio & Visual Settings + Archive/Gear Modals
+  const [settings, setSettings] = useState<UserSettings>(() => loadUserSettings());
+  const [audioArchiveOpen, setAudioArchiveOpen] = useState<boolean>(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const pausedByModalRef = useRef<boolean>(false);
+
   // Firebase Auth & Global Leaderboard UI state
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(false);
@@ -184,6 +218,7 @@ export default function App() {
   );
   const rendererRef = useRef<CarillonRenderer | null>(null);
   const soundRef = useRef<SoundEngine | null>(null);
+  const settingsRef = useRef<UserSettings>(settings);
   const guideModeRef = useRef<GuideMode>(guideMode);
   const highestUnlockedRef = useRef<number>(highestUnlockedAct);
   const bestScoreRef = useRef<number>(bestScore);
@@ -192,11 +227,50 @@ export default function App() {
   const lastHudRef = useRef<HudSnapshot>(hud);
   const lastNextCharRef = useRef<string | null>(null);
   const lastDimmedRef = useRef<boolean>(false);
-  const leaderboardOpenRef = useRef<boolean>(false);
+  const anyOverlayOpenRef = useRef<boolean>(false);
+
+  const activeActForTheme = mode === 'title' ? selectedAct : stateRef.current.actIndex;
+  const activeThemeId: ThemeId = resolveActiveThemeId(
+    settings.themeMode,
+    settings.selectedThemeId,
+    activeActForTheme,
+    highestUnlockedAct
+  );
+  const activeThemeIdRef = useRef<ThemeId>(activeThemeId);
 
   useEffect(() => {
-    leaderboardOpenRef.current = leaderboardOpen;
-  }, [leaderboardOpen]);
+    anyOverlayOpenRef.current = leaderboardOpen || audioArchiveOpen || settingsOpen;
+  }, [leaderboardOpen, audioArchiveOpen, settingsOpen]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+    activeThemeIdRef.current = activeThemeId;
+    persistUserSettings(settings);
+
+    const sound = soundRef.current;
+    if (sound) {
+      sound.setTheme(activeThemeId);
+      sound.setMusicEnabled(settings.musicEnabled);
+      sound.setMusicVolume(settings.musicVolume);
+      sound.setSfxVolume(settings.sfxVolume);
+      sound.setClickProfile(settings.clickProfile);
+      sound.setMetronome(settings.metronomeEnabled, settings.metronomeBpm);
+    }
+
+    rendererRef.current?.setVisualSettings({
+      canvasPalette: settings.canvasPalette,
+      shakeIntensity: settings.shakeIntensity,
+      particleDensity: settings.particleDensity,
+    });
+  }, [settings, activeThemeId]);
+
+  useEffect(() => {
+    soundRef.current?.setGameplayContext({
+      mode,
+      combo: hud.combo,
+      bossActive: Boolean(hud.boss),
+    });
+  }, [mode, hud.combo, hud.boss]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
@@ -403,8 +477,22 @@ export default function App() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    rendererRef.current = new CarillonRenderer();
-    soundRef.current = new SoundEngine();
+    const renderer = new CarillonRenderer();
+    renderer.setVisualSettings({
+      canvasPalette: settingsRef.current.canvasPalette,
+      shakeIntensity: settingsRef.current.shakeIntensity,
+      particleDensity: settingsRef.current.particleDensity,
+    });
+    rendererRef.current = renderer;
+
+    const sound = new SoundEngine();
+    sound.setTheme(activeThemeIdRef.current);
+    sound.setMusicEnabled(settingsRef.current.musicEnabled);
+    sound.setMusicVolume(settingsRef.current.musicVolume);
+    sound.setSfxVolume(settingsRef.current.sfxVolume);
+    sound.setClickProfile(settingsRef.current.clickProfile);
+    sound.setMetronome(settingsRef.current.metronomeEnabled, settingsRef.current.metronomeBpm);
+    soundRef.current = sound;
 
     let width = window.innerWidth;
     let height = window.innerHeight;
@@ -514,6 +602,7 @@ export default function App() {
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      soundRef.current?.dispose();
     };
   }, []);
 
@@ -535,7 +624,7 @@ export default function App() {
       }
 
       if (st.mode === 'title') {
-        if (leaderboardOpenRef.current) return;
+        if (anyOverlayOpenRef.current) return;
         if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
           const active = document.activeElement;
           const insideDialog = active?.closest('[role="dialog"]');
@@ -548,6 +637,7 @@ export default function App() {
       }
 
       if (st.mode === 'paused') {
+        if (anyOverlayOpenRef.current) return;
         if (e.key === 'Escape' && !e.repeat) {
           e.preventDefault();
           handleResume();
@@ -659,12 +749,74 @@ export default function App() {
     setLeaderboardOpen(true);
   }, []);
 
+  const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
+    soundRef.current?.unlock();
+    setSettings((prev) => {
+      const next = normalizeUserSettings({ ...prev, ...patch });
+      if (patch.selectedThemeId && patch.selectedThemeId !== prev.selectedThemeId) {
+        soundRef.current?.playThemeSampleChord(patch.selectedThemeId);
+      }
+      if (patch.clickProfile && patch.clickProfile !== prev.clickProfile) {
+        soundRef.current?.setClickProfile(patch.clickProfile);
+        soundRef.current?.playThemeSampleChord(activeThemeIdRef.current);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleResetSettings = useCallback(() => {
+    setSettings({ ...DEFAULT_USER_SETTINGS });
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    if (stateRef.current.mode === 'playing') {
+      pausedByModalRef.current = true;
+      handlePause();
+    } else {
+      pausedByModalRef.current = false;
+    }
+    setSettingsOpen(true);
+  }, [handlePause]);
+
+  const handleCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+    if (pausedByModalRef.current && stateRef.current.mode === 'paused') {
+      pausedByModalRef.current = false;
+      handleResume();
+    }
+  }, [handleResume]);
+
+  const handleSelectArchiveTheme = useCallback((themeId: ThemeId) => {
+    soundRef.current?.unlock();
+    soundRef.current?.playThemeSampleChord(themeId);
+    setSettings((prev) => ({
+      ...prev,
+      themeMode: 'manual',
+      selectedThemeId: themeId,
+    }));
+  }, []);
+
+  const handleChangeThemeMode = useCallback((nextMode: ThemeSelectionMode) => {
+    setSettings((prev) => ({ ...prev, themeMode: nextMode }));
+  }, []);
+
+  const handleToggleMusic = useCallback(() => {
+    soundRef.current?.unlock();
+    setSettings((prev) => ({ ...prev, musicEnabled: !prev.musicEnabled }));
+  }, []);
+
+  const handleStartPreview = useCallback((themeId: ThemeId) => {
+    soundRef.current?.startPreview(themeId);
+  }, []);
+
+  const handleStopPreview = useCallback(() => {
+    soundRef.current?.stopPreview();
+  }, []);
+
   const handleSignIn = useCallback(async () => {
     setAuthLoading(true);
     try {
       await signInWithGoogle();
-    } catch (err) {
-      throw new Error(extractReadableFirebaseError(err));
     } finally {
       setAuthLoading(false);
     }
@@ -684,8 +836,6 @@ export default function App() {
         setAuthLoading(true);
         try {
           activeUser = await signInWithGoogle();
-        } catch (err) {
-          throw new Error(extractReadableFirebaseError(err));
         } finally {
           setAuthLoading(false);
         }
@@ -699,16 +849,12 @@ export default function App() {
           // ignore
         }
       }
-      try {
-        return await publishLeaderboardScore(
-          activeUser,
-          chosenName,
-          summary,
-          layoutIdRef.current
-        );
-      } catch (err) {
-        throw new Error(extractReadableFirebaseError(err));
-      }
+      return await publishLeaderboardScore(
+        activeUser,
+        chosenName,
+        summary,
+        layoutIdRef.current
+      );
     },
     [summary, user]
   );
@@ -729,10 +875,14 @@ export default function App() {
           selectedAct={selectedAct}
           highestUnlockedAct={highestUnlockedAct}
           bestScore={bestScore}
+          activeThemeId={activeThemeId}
+          musicEnabled={settings.musicEnabled}
           onSelectLayout={handleSelectLayout}
           onSelectAct={setSelectedAct}
           onStart={handleStart}
           onOpenLeaderboard={() => handleOpenLeaderboard('all')}
+          onOpenAudioArchive={() => setAudioArchiveOpen(true)}
+          onOpenSettings={handleOpenSettings}
         />
       )}
 
@@ -745,6 +895,7 @@ export default function App() {
             guideMode={guideMode}
             onToggleMute={handleToggleMute}
             onCycleGuide={handleCycleGuide}
+            onOpenSettings={handleOpenSettings}
             onPause={handlePause}
             onCarriageReturn={handleCarriageReturn}
           />
@@ -761,7 +912,7 @@ export default function App() {
       )}
 
       {/* Pause, Victory, or Defeat Modal */}
-      {(mode === 'paused' || mode === 'gameover') && (
+      {(mode === 'paused' || mode === 'gameover') && !settingsOpen && !audioArchiveOpen && (
         <StatusModal
           mode={mode}
           layoutId={layoutId}
@@ -779,6 +930,48 @@ export default function App() {
           onOpenLeaderboard={handleOpenLeaderboard}
         />
       )}
+
+      {/* Audio Archive Modal */}
+      <AudioArchiveModal
+        open={audioArchiveOpen}
+        highestUnlockedAct={highestUnlockedAct}
+        activeThemeId={activeThemeId}
+        themeMode={settings.themeMode}
+        musicEnabled={settings.musicEnabled}
+        onClose={() => {
+          setAudioArchiveOpen(false);
+          if (pausedByModalRef.current && stateRef.current.mode === 'paused') {
+            pausedByModalRef.current = false;
+            handleResume();
+          }
+        }}
+        onSelectTheme={handleSelectArchiveTheme}
+        onChangeThemeMode={handleChangeThemeMode}
+        onToggleMusic={handleToggleMusic}
+        onStartPreview={handleStartPreview}
+        onStopPreview={handleStopPreview}
+      />
+
+      {/* Settings (Gear) Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        muted={muted}
+        layoutId={layoutId}
+        guideMode={guideMode}
+        highestUnlockedAct={highestUnlockedAct}
+        activeThemeId={activeThemeId}
+        onClose={handleCloseSettings}
+        onUpdateSettings={handleUpdateSettings}
+        onResetSettings={handleResetSettings}
+        onToggleMute={handleToggleMute}
+        onSelectLayout={handleSelectLayout}
+        onSelectGuideMode={setGuideMode}
+        onOpenAudioArchive={() => {
+          setSettingsOpen(false);
+          setAudioArchiveOpen(true);
+        }}
+      />
 
       {/* Global Firebase Leaderboard Modal */}
       <LeaderboardModal
