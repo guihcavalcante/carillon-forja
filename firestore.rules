@@ -27,6 +27,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isValidPlayerName(name) {
+      return name is string
+        && name.size() >= 2
+        && name.size() <= 24
+        && name.matches('^[a-zA-Z0-9À-ÿ _.\\-]+$');
+    }
+
     function isValidLayout(layoutId) {
       return layoutId is string
         && layoutId.size() >= 6
@@ -55,7 +62,21 @@ service cloud.firestore {
         && outcome in ['victory', 'defeat'];
     }
 
-    // Validation Blueprint synchronized verbatim with firebase-blueprint.json
+    function isValidDateKey(dateKey) {
+      return dateKey is string
+        && dateKey.size() == 10
+        && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && dateKey >= '2020-01-01'
+        && dateKey <= '2100-12-31';
+    }
+
+    function isValidSeedCode(seedCode) {
+      return seedCode is string
+        && seedCode.size() == 5
+        && seedCode.matches('^#[0-9A-F]{4}$');
+    }
+
+    // Validation Blueprint synchronized verbatim with firebase-blueprint.json: LeaderboardEntry
     function isValidLeaderboardEntry(data) {
       return data.keys().hasAll([
           'userId',
@@ -90,10 +111,7 @@ service cloud.firestore {
         && data.userId is string
         && isValidId(data.userId)
         && data.userId == request.auth.uid
-        && data.playerName is string
-        && data.playerName.size() >= 2
-        && data.playerName.size() <= 24
-        && data.playerName.matches('^[a-zA-Z0-9À-ÿ _.\\-]+$')
+        && isValidPlayerName(data.playerName)
         && data.score is int
         && data.score >= 0
         && data.score <= 10000000
@@ -118,29 +136,155 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function matchesDeterministicSlot(entryId, data) {
+    // Validation Blueprint synchronized verbatim with firebase-blueprint.json: DailyLeaderboardEntry
+    function isValidDailyEntry(data) {
+      return data.keys().hasAll([
+          'userId',
+          'playerName',
+          'dateKey',
+          'seedCode',
+          'score',
+          'wpm',
+          'accuracy',
+          'maxCombo',
+          'layoutId',
+          'outcome',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'playerName',
+          'dateKey',
+          'seedCode',
+          'score',
+          'wpm',
+          'accuracy',
+          'maxCombo',
+          'layoutId',
+          'outcome',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isValidPlayerName(data.playerName)
+        && isValidDateKey(data.dateKey)
+        && isValidSeedCode(data.seedCode)
+        && data.score is int
+        && data.score >= 0
+        && data.score <= 10000000
+        && data.wpm is int
+        && data.wpm >= 0
+        && data.wpm <= 350
+        && data.accuracy is int
+        && data.accuracy >= 0
+        && data.accuracy <= 100
+        && data.maxCombo is int
+        && data.maxCombo >= 0
+        && data.maxCombo <= 10000
+        && isValidLayout(data.layoutId)
+        && isValidOutcome(data.outcome)
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint synchronized verbatim with firebase-blueprint.json: EndlessLeaderboardEntry
+    function isValidEndlessEntry(data) {
+      return data.keys().hasAll([
+          'userId',
+          'playerName',
+          'waveReached',
+          'bossesDefeated',
+          'enemiesDefeated',
+          'score',
+          'wpm',
+          'accuracy',
+          'maxCombo',
+          'layoutId',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'playerName',
+          'waveReached',
+          'bossesDefeated',
+          'enemiesDefeated',
+          'score',
+          'wpm',
+          'accuracy',
+          'maxCombo',
+          'layoutId',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isValidPlayerName(data.playerName)
+        && data.waveReached is int
+        && data.waveReached >= 1
+        && data.waveReached <= 500
+        && data.bossesDefeated is int
+        && data.bossesDefeated >= 0
+        && data.bossesDefeated <= 100
+        && data.enemiesDefeated is int
+        && data.enemiesDefeated >= 0
+        && data.enemiesDefeated <= 50000
+        && data.score is int
+        && data.score >= 0
+        && data.score <= 50000000
+        && data.wpm is int
+        && data.wpm >= 0
+        && data.wpm <= 350
+        && data.accuracy is int
+        && data.accuracy >= 0
+        && data.accuracy <= 100
+        && data.maxCombo is int
+        && data.maxCombo >= 0
+        && data.maxCombo <= 25000
+        && isValidLayout(data.layoutId)
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function matchesCampaignSlot(entryId, data) {
       return entryId == (request.auth.uid + '_act_' + string(data.actIndex));
     }
 
-    // Global Public Leaderboard Collection (Zero PII)
+    function matchesDailySlot(entryId, data) {
+      return entryId == (request.auth.uid + '_daily_' + data.dateKey);
+    }
+
+    function matchesEndlessSlot(entryId) {
+      return entryId == (request.auth.uid + '_endless');
+    }
+
+    // 1. Global Public Campaign Leaderboard Collection (Zero PII)
     match /leaderboardEntries/{entryId} {
-      // Allow checking existence of a valid slot or reading an explicit public record
       allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
 
-      // Bounded list queries explicitly validated on resource.data
       allow list: if request.query.limit != null
         && request.query.limit <= 50
         && (existing().wpm >= 0 || existing().score >= 0 || existing().accuracy >= 0);
 
-      // Create: Auth -> Static Validation -> Deterministic Slot & Server Timestamps
       allow create: if isVerifiedUser()
         && isValidId(entryId)
         && isValidLeaderboardEntry(incoming())
-        && matchesDeterministicSlot(entryId, incoming())
+        && matchesCampaignSlot(entryId, incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      // Action-Based Update: Validation helper wraps entire update logic; immutable audit fields locked
       allow update: if isVerifiedUser()
         && isValidId(entryId)
         && isValidLeaderboardEntry(incoming())
@@ -151,9 +295,8 @@ service cloud.firestore {
         && incoming().isPublic == existing().isPublic
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && matchesDeterministicSlot(entryId, incoming())
+        && matchesCampaignSlot(entryId, incoming())
         && (
-          // Action: Update personal best record or display nickname
           incoming().diff(existing()).affectedKeys().hasOnly([
             'playerName',
             'score',
@@ -166,7 +309,100 @@ service cloud.firestore {
           ])
         );
 
-      // Owner can delete their own public leaderboard entry
+      allow delete: if isVerifiedUser()
+        && isValidId(entryId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // 2. Global Public Daily Challenge Leaderboard Collection (Zero PII)
+    match /dailyLeaderboardEntries/{entryId} {
+      allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
+
+      allow list: if request.query.limit != null
+        && request.query.limit <= 50
+        && existing().dateKey >= '2020-01-01'
+        && existing().dateKey <= '2100-12-31';
+
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidDailyEntry(incoming())
+        && matchesDailySlot(entryId, incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidDailyEntry(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().dateKey == existing().dateKey
+        && incoming().seedCode == existing().seedCode
+        && incoming().isPublic == existing().isPublic
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && matchesDailySlot(entryId, incoming())
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'playerName',
+            'score',
+            'wpm',
+            'accuracy',
+            'maxCombo',
+            'layoutId',
+            'outcome',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(entryId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // 3. Global Public Endless Mode Leaderboard Collection (Zero PII)
+    match /endlessLeaderboardEntries/{entryId} {
+      allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
+
+      allow list: if request.query.limit != null
+        && request.query.limit <= 50
+        && (
+          existing().waveReached >= 1
+          || existing().score >= 0
+          || existing().wpm >= 0
+          || existing().accuracy >= 0
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidEndlessEntry(incoming())
+        && matchesEndlessSlot(entryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidEndlessEntry(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().isPublic == existing().isPublic
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && matchesEndlessSlot(entryId)
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'playerName',
+            'waveReached',
+            'bossesDefeated',
+            'enemiesDefeated',
+            'score',
+            'wpm',
+            'accuracy',
+            'maxCombo',
+            'layoutId',
+            'updatedAt'
+          ])
+        );
+
       allow delete: if isVerifiedUser()
         && isValidId(entryId)
         && existing().userId == request.auth.uid;

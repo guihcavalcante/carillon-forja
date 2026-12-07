@@ -11,11 +11,28 @@ import {
   getSuggestedTarget,
   handleKeyInput,
   startActRun,
+  startDailyRun,
+  startEndlessRun,
   stepSimulation,
   triggerCarriageReturn,
 } from './game/engine';
 import { LayoutId, LAYOUT_ORDER } from './game/layouts';
 import { ACTS } from './game/curriculum';
+import { getDailyDateKey, RunType } from './game/modes';
+import {
+  applyReplayEvent,
+  buildMatchReplayTape,
+  deleteReplayFromCollection,
+  loadSavedReplays,
+  MatchReplayTape,
+  renameReplayInCollection,
+  REPLAY_FIXED_DT,
+  ReplayBottleneck,
+  ReplayInputEvent,
+  ReplaySpeed,
+  saveReplayToCollection,
+  seekReplayState,
+} from './game/replay';
 import { CarillonRenderer } from './game/renderer';
 import {
   DEFAULT_USER_SETTINGS,
@@ -26,6 +43,8 @@ import { SoundEngine } from './audio/soundEngine';
 import { ThemeId, ThemeSelectionMode, resolveActiveThemeId } from './audio/themes';
 import { auth } from './firebase/config';
 import {
+  publishDailyScore,
+  publishEndlessScore,
   publishLeaderboardScore,
   PublishResult,
   signInWithGoogle,
@@ -38,6 +57,8 @@ import { StatusModal } from './components/StatusModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { AudioArchiveModal } from './components/AudioArchiveModal';
 import { SettingsModal } from './components/SettingsModal';
+import { ReplayOverlay } from './components/ReplayOverlay';
+import { SavedReplaysModal } from './components/SavedReplaysModal';
 
 const STORAGE_KEY = 'carillon_save_v1';
 const SETTINGS_STORAGE_KEY = 'carillon_settings_v1';
@@ -66,6 +87,7 @@ interface SavedProgress {
   layoutId: LayoutId;
   highestUnlockedAct: number;
   bestScore: number;
+  bestEndlessWave: number;
   guideMode: GuideMode;
 }
 
@@ -86,13 +108,17 @@ function loadSavedProgress(): SavedProgress {
         typeof parsed.bestScore === 'number' && parsed.bestScore >= 0
           ? Math.floor(parsed.bestScore)
           : 0;
+      const bestEndlessWave =
+        typeof parsed.bestEndlessWave === 'number' && parsed.bestEndlessWave >= 0
+          ? Math.floor(parsed.bestEndlessWave)
+          : 0;
       const guideMode: GuideMode =
         parsed.guideMode === 'always' ||
         parsed.guideMode === 'hidden' ||
         parsed.guideMode === 'adaptive'
           ? parsed.guideMode
           : 'adaptive';
-      return { layoutId, highestUnlockedAct, bestScore, guideMode };
+      return { layoutId, highestUnlockedAct, bestScore, bestEndlessWave, guideMode };
     }
   } catch {
     // Ignore storage access failures in restricted frames
@@ -101,6 +127,7 @@ function loadSavedProgress(): SavedProgress {
     layoutId: 'us-ansi',
     highestUnlockedAct: 0,
     bestScore: 0,
+    bestEndlessWave: 0,
     guideMode: 'adaptive',
   };
 }
@@ -115,14 +142,29 @@ function persistProgress(data: SavedProgress) {
 
 function buildHudSnapshot(state: GameEngineState): HudSnapshot {
   const act = getAct(state.actIndex);
+  const wavesTotal =
+    state.runType === 'daily' && state.dailySpec
+      ? state.dailySpec.wavesCount
+      : state.runType === 'endless'
+        ? 0
+        : act.wavesCount;
+  const waveNumber =
+    state.runType === 'endless'
+      ? state.waveIndex + 1
+      : Math.min(state.waveIndex + 1, Math.max(1, wavesTotal));
+
   return {
+    runType: state.runType,
+    dailySeedCode: state.dailySpec?.seedCode ?? null,
+    endlessTierLabel: state.endlessTierLabel,
+    bossesDefeated: state.bossesDefeated,
     hp: state.hp,
     maxHp: state.maxHp,
     crackedFlash: state.crackedFlashTimer > 0,
     actRoman: act.roman,
     actTitle: act.title,
-    waveNumber: Math.min(state.waveIndex + 1, act.wavesCount),
-    wavesTotal: act.wavesCount,
+    waveNumber,
+    wavesTotal,
     score: Math.round(state.score),
     wpm: computeWpm(state),
     accuracy: computeAccuracy(state),
@@ -145,6 +187,10 @@ function buildHudSnapshot(state: GameEngineState): HudSnapshot {
 
 function hudEquals(a: HudSnapshot, b: HudSnapshot): boolean {
   if (
+    a.runType !== b.runType ||
+    a.dailySeedCode !== b.dailySeedCode ||
+    a.endlessTierLabel !== b.endlessTierLabel ||
+    a.bossesDefeated !== b.bossesDefeated ||
     a.hp !== b.hp ||
     a.maxHp !== b.maxHp ||
     a.crackedFlash !== b.crackedFlash ||
@@ -177,8 +223,12 @@ export default function App() {
   const [highestUnlockedAct, setHighestUnlockedAct] = useState<number>(
     initialSave.current.highestUnlockedAct
   );
+  const [selectedMode, setSelectedMode] = useState<RunType>('campaign');
   const [selectedAct, setSelectedAct] = useState<number>(0);
   const [bestScore, setBestScore] = useState<number>(initialSave.current.bestScore);
+  const [bestEndlessWave, setBestEndlessWave] = useState<number>(
+    initialSave.current.bestEndlessWave
+  );
   const [guideMode, setGuideMode] = useState<GuideMode>(initialSave.current.guideMode);
   const [muted, setMuted] = useState<boolean>(false);
 
@@ -199,10 +249,38 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const pausedByModalRef = useRef<boolean>(false);
 
+  // Match Replay & Saved Replays Archive state
+  const [savedReplays, setSavedReplays] = useState<MatchReplayTape[]>(() => loadSavedReplays());
+  const [savedReplaysOpen, setSavedReplaysOpen] = useState<boolean>(false);
+  const [lastRunTape, setLastRunTape] = useState<MatchReplayTape | null>(null);
+  const [activeReplayTape, setActiveReplayTape] = useState<MatchReplayTape | null>(null);
+  const [replayPlaying, setReplayPlaying] = useState<boolean>(false);
+  const [replaySpeed, setReplaySpeed] = useState<ReplaySpeed>(0.5);
+  const [replayTick, setReplayTick] = useState<number>(0);
+  const [replayRecentEvent, setReplayRecentEvent] = useState<ReplayInputEvent | null>(null);
+  const replayReturnTargetRef = useRef<'summary' | 'saved' | 'title'>('title');
+  const savedGameoverStateRef = useRef<{
+    state: GameEngineState;
+    summary: FrozenRunSummary;
+  } | null>(null);
+
+  // Recording buffers & deterministic fixed-step accumulators
+  const recordingEventsRef = useRef<ReplayInputEvent[]>([]);
+  const lastRecordedKeyMsRef = useRef<number | null>(null);
+  const finalizedRunSeedRef = useRef<string | null>(null);
+  const simAccumRef = useRef<number>(0);
+  const replayTapeRef = useRef<MatchReplayTape | null>(null);
+  const replayEventCursorRef = useRef<number>(0);
+  const replayPlayingRef = useRef<boolean>(false);
+  const replaySpeedRef = useRef<ReplaySpeed>(0.5);
+  const mutedRef = useRef<boolean>(false);
+  const needsCanvasRedrawRef = useRef<boolean>(true);
+
   // Firebase Auth & Global Leaderboard UI state
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(false);
   const [leaderboardOpen, setLeaderboardOpen] = useState<boolean>(false);
+  const [leaderboardMode, setLeaderboardMode] = useState<RunType>('campaign');
   const [leaderboardActFilter, setLeaderboardActFilter] = useState<number | 'all'>('all');
   const [savedNickname, setSavedNickname] = useState<string>(() => {
     try {
@@ -222,6 +300,7 @@ export default function App() {
   const guideModeRef = useRef<GuideMode>(guideMode);
   const highestUnlockedRef = useRef<number>(highestUnlockedAct);
   const bestScoreRef = useRef<number>(bestScore);
+  const bestEndlessWaveRef = useRef<number>(bestEndlessWave);
   const layoutIdRef = useRef<LayoutId>(layoutId);
   const keyFlashTimersRef = useRef<Record<string, number>>({});
   const lastHudRef = useRef<HudSnapshot>(hud);
@@ -239,8 +318,21 @@ export default function App() {
   const activeThemeIdRef = useRef<ThemeId>(activeThemeId);
 
   useEffect(() => {
-    anyOverlayOpenRef.current = leaderboardOpen || audioArchiveOpen || settingsOpen;
-  }, [leaderboardOpen, audioArchiveOpen, settingsOpen]);
+    anyOverlayOpenRef.current =
+      leaderboardOpen || audioArchiveOpen || settingsOpen || savedReplaysOpen;
+  }, [leaderboardOpen, audioArchiveOpen, settingsOpen, savedReplaysOpen]);
+
+  useEffect(() => {
+    replayPlayingRef.current = replayPlaying;
+  }, [replayPlaying]);
+
+  useEffect(() => {
+    replaySpeedRef.current = replaySpeed;
+  }, [replaySpeed]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -285,6 +377,7 @@ export default function App() {
       layoutId: layoutIdRef.current,
       highestUnlockedAct: highestUnlockedRef.current,
       bestScore: bestScoreRef.current,
+      bestEndlessWave: bestEndlessWaveRef.current,
       guideMode,
     });
   }, [guideMode]);
@@ -292,6 +385,60 @@ export default function App() {
   useEffect(() => {
     document.body.dataset.state = mode;
   }, [mode]);
+
+  const recordRunProgress = useCallback((frozen: FrozenRunSummary) => {
+    const newBest = Math.max(bestScoreRef.current, frozen.score);
+    let newUnlocked = highestUnlockedRef.current;
+    if (
+      frozen.runType === 'campaign' &&
+      frozen.outcome === 'victory' &&
+      frozen.actIndex + 1 > newUnlocked
+    ) {
+      newUnlocked = Math.min(ACTS.length - 1, frozen.actIndex + 1);
+    }
+    const newEndlessWave =
+      frozen.runType === 'endless'
+        ? Math.max(bestEndlessWaveRef.current, frozen.waveReached)
+        : bestEndlessWaveRef.current;
+
+    if (
+      newBest !== bestScoreRef.current ||
+      newUnlocked !== highestUnlockedRef.current ||
+      newEndlessWave !== bestEndlessWaveRef.current
+    ) {
+      bestScoreRef.current = newBest;
+      highestUnlockedRef.current = newUnlocked;
+      bestEndlessWaveRef.current = newEndlessWave;
+      setBestScore(newBest);
+      setHighestUnlockedAct(newUnlocked);
+      setBestEndlessWave(newEndlessWave);
+      persistProgress({
+        layoutId: layoutIdRef.current,
+        highestUnlockedAct: newUnlocked,
+        bestScore: newBest,
+        bestEndlessWave: newEndlessWave,
+        guideMode: guideModeRef.current,
+      });
+    }
+  }, []);
+
+  const finalizeLastRunTape = useCallback((st: GameEngineState) => {
+    if (!st.frozenSummary) return;
+    if (finalizedRunSeedRef.current === st.runSeed) return;
+    finalizedRunSeedRef.current = st.runSeed;
+
+    const tape = buildMatchReplayTape({
+      seed: st.runSeed,
+      runType: st.runType,
+      actIndex: st.actIndex,
+      dailyDateKey: st.dailyDateKey,
+      layoutId: st.layoutId,
+      totalTicks: Math.max(1, st.simTick),
+      events: [...recordingEventsRef.current],
+      summary: st.frozenSummary,
+    });
+    setLastRunTape(tape);
+  }, []);
 
   const syncUiFromEngine = useCallback(() => {
     const st = stateRef.current;
@@ -316,28 +463,10 @@ export default function App() {
     }
     if (st.mode === 'gameover' && st.frozenSummary) {
       setSummary(st.frozenSummary);
-      const newBest = Math.max(bestScoreRef.current, st.frozenSummary.score);
-      let newUnlocked = highestUnlockedRef.current;
-      if (
-        st.frozenSummary.outcome === 'victory' &&
-        st.frozenSummary.actIndex + 1 > newUnlocked
-      ) {
-        newUnlocked = Math.min(ACTS.length - 1, st.frozenSummary.actIndex + 1);
-      }
-      if (newBest !== bestScoreRef.current || newUnlocked !== highestUnlockedRef.current) {
-        bestScoreRef.current = newBest;
-        highestUnlockedRef.current = newUnlocked;
-        setBestScore(newBest);
-        setHighestUnlockedAct(newUnlocked);
-        persistProgress({
-          layoutId: layoutIdRef.current,
-          highestUnlockedAct: newUnlocked,
-          bestScore: newBest,
-          guideMode: guideModeRef.current,
-        });
-      }
+      recordRunProgress(st.frozenSummary);
+      finalizeLastRunTape(st);
     }
-  }, [mode]);
+  }, [mode, recordRunProgress, finalizeLastRunTape]);
 
   const handleSelectLayout = useCallback((nextLayout: LayoutId) => {
     layoutIdRef.current = nextLayout;
@@ -347,24 +476,30 @@ export default function App() {
       layoutId: nextLayout,
       highestUnlockedAct: highestUnlockedRef.current,
       bestScore: bestScoreRef.current,
+      bestEndlessWave: bestEndlessWaveRef.current,
       guideMode: guideModeRef.current,
     });
   }, []);
 
-  const handleStart = useCallback((actIdx?: number) => {
-    const targetAct = actIdx !== undefined ? actIdx : stateRef.current.actIndex;
+  const activateFreshRun = useCallback((fresh: GameEngineState) => {
     soundRef.current?.unlock();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    const fresh = startActRun(
-      stateRef.current,
-      targetAct,
-      layoutIdRef.current,
-      bestScoreRef.current
-    );
+    recordingEventsRef.current = [];
+    lastRecordedKeyMsRef.current = null;
+    finalizedRunSeedRef.current = null;
+    simAccumRef.current = 0;
+    replayTapeRef.current = null;
+    replayEventCursorRef.current = 0;
+    savedGameoverStateRef.current = null;
+    setActiveReplayTape(null);
+    setLastRunTape(null);
+    setReplayPlaying(false);
+    setReplayTick(0);
+    setReplayRecentEvent(null);
+
     stateRef.current = fresh;
-    setSelectedAct(targetAct);
     setSummary(null);
     setPressedCodes({});
     document.body.dataset.state = 'playing';
@@ -377,6 +512,45 @@ export default function App() {
     lastDimmedRef.current = false;
     setIsAdaptiveDimmed(false);
   }, []);
+
+  const handleStart = useCallback(
+    (actIdx?: number) => {
+      const targetAct = actIdx !== undefined ? actIdx : stateRef.current.actIndex;
+      const fresh = startActRun(
+        stateRef.current,
+        targetAct,
+        layoutIdRef.current,
+        bestScoreRef.current
+      );
+      setSelectedMode('campaign');
+      setSelectedAct(targetAct);
+      activateFreshRun(fresh);
+    },
+    [activateFreshRun]
+  );
+
+  const handleStartDaily = useCallback(() => {
+    const fresh = startDailyRun(layoutIdRef.current, getDailyDateKey(), bestScoreRef.current);
+    setSelectedMode('daily');
+    activateFreshRun(fresh);
+  }, [activateFreshRun]);
+
+  const handleStartEndless = useCallback(() => {
+    const fresh = startEndlessRun(layoutIdRef.current, bestScoreRef.current);
+    setSelectedMode('endless');
+    activateFreshRun(fresh);
+  }, [activateFreshRun]);
+
+  const handleRestartCurrent = useCallback(() => {
+    const currentRunType = stateRef.current.runType;
+    if (currentRunType === 'daily') {
+      handleStartDaily();
+    } else if (currentRunType === 'endless') {
+      handleStartEndless();
+    } else {
+      handleStart(stateRef.current.actIndex);
+    }
+  }, [handleStart, handleStartDaily, handleStartEndless]);
 
   const handlePause = useCallback(() => {
     const st = stateRef.current;
@@ -399,6 +573,15 @@ export default function App() {
   }, []);
 
   const handleReturnToTitle = useCallback(() => {
+    replayTapeRef.current = null;
+    replayEventCursorRef.current = 0;
+    simAccumRef.current = 0;
+    savedGameoverStateRef.current = null;
+    setActiveReplayTape(null);
+    setReplayPlaying(false);
+    setReplayTick(0);
+    setReplayRecentEvent(null);
+
     const fresh = createInitialState(
       layoutIdRef.current,
       selectedAct,
@@ -422,6 +605,7 @@ export default function App() {
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
       const next = !prev;
+      mutedRef.current = next;
       soundRef.current?.setMuted(next);
       return next;
     });
@@ -435,7 +619,13 @@ export default function App() {
 
   const handleCarriageReturn = useCallback(() => {
     const st = stateRef.current;
+    if (st.mode !== 'playing') return;
     if (triggerCarriageReturn(st)) {
+      recordingEventsRef.current.push({
+        tick: st.simTick,
+        t: st.simTick * REPLAY_FIXED_DT,
+        kind: 'carriage',
+      });
       if (st.events.length > 0) {
         soundRef.current?.processEvents(st.events);
         rendererRef.current?.emitFromEvents(st.events);
@@ -461,6 +651,162 @@ export default function App() {
       });
     }, 150);
   }, []);
+
+  const handleSaveReplay = useCallback((tape: MatchReplayTape) => {
+    setSavedReplays((prev) => saveReplayToCollection(prev, tape));
+  }, []);
+
+  const handleDeleteSavedReplay = useCallback((replayId: string) => {
+    setSavedReplays((prev) => deleteReplayFromCollection(prev, replayId));
+  }, []);
+
+  const handleRenameSavedReplay = useCallback((replayId: string, nextTitle: string) => {
+    setSavedReplays((prev) => renameReplayInCollection(prev, replayId, nextTitle));
+  }, []);
+
+  const startReplayPlayback = useCallback(
+    (
+      tape: MatchReplayTape,
+      speed: ReplaySpeed = 0.5,
+      returnTarget: 'summary' | 'saved' | 'title' = 'title'
+    ) => {
+      soundRef.current?.unlock();
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      if (returnTarget === 'summary' && stateRef.current.mode === 'gameover' && summary) {
+        savedGameoverStateRef.current = {
+          state: stateRef.current,
+          summary,
+        };
+      }
+      replayReturnTargetRef.current = returnTarget;
+      setSavedReplaysOpen(false);
+      setLeaderboardOpen(false);
+      setAudioArchiveOpen(false);
+      setSettingsOpen(false);
+
+      const { state: replayState, eventCursor } = seekReplayState(tape, 0);
+      stateRef.current = replayState;
+      replayTapeRef.current = tape;
+      replayEventCursorRef.current = eventCursor;
+      simAccumRef.current = 0;
+
+      setActiveReplayTape(tape);
+      setReplaySpeed(speed);
+      replaySpeedRef.current = speed;
+      setReplayPlaying(true);
+      replayPlayingRef.current = true;
+      setReplayTick(0);
+      setReplayRecentEvent(null);
+      setPressedCodes({});
+
+      document.body.dataset.state = 'replay';
+      setMode('replay');
+      const nextHud = buildHudSnapshot(replayState);
+      lastHudRef.current = nextHud;
+      setHud(nextHud);
+      const suggested = getSuggestedTarget(replayState);
+      const nc = suggested?.nextChar ?? null;
+      lastNextCharRef.current = nc;
+      setNextChar(nc);
+      lastDimmedRef.current = false;
+      setIsAdaptiveDimmed(false);
+    },
+    [summary]
+  );
+
+  const handleSeekReplay = useCallback((targetTick: number) => {
+    const tape = replayTapeRef.current;
+    if (!tape) return;
+    const { state: soughtState, eventCursor, recentEvent } = seekReplayState(tape, targetTick);
+    stateRef.current = soughtState;
+    replayEventCursorRef.current = eventCursor;
+    simAccumRef.current = 0;
+    needsCanvasRedrawRef.current = true;
+    setReplayTick(soughtState.simTick);
+    setReplayRecentEvent(recentEvent);
+    setPressedCodes({});
+
+    const nextHud = buildHudSnapshot(soughtState);
+    lastHudRef.current = nextHud;
+    setHud(nextHud);
+    const suggested = getSuggestedTarget(soughtState);
+    const nc = suggested?.nextChar ?? null;
+    lastNextCharRef.current = nc;
+    setNextChar(nc);
+  }, []);
+
+  const handleRestartReplay = useCallback(() => {
+    handleSeekReplay(0);
+    setReplayPlaying(true);
+    replayPlayingRef.current = true;
+  }, [handleSeekReplay]);
+
+  const handleToggleReplayPlay = useCallback(() => {
+    const tape = replayTapeRef.current;
+    if (!tape) return;
+    if (stateRef.current.simTick >= tape.totalTicks) {
+      handleRestartReplay();
+      return;
+    }
+    setReplayPlaying((prev) => {
+      const next = !prev;
+      replayPlayingRef.current = next;
+      return next;
+    });
+  }, [handleRestartReplay]);
+
+  const handleJumpToBottleneck = useCallback(
+    (bn: ReplayBottleneck) => {
+      // Jump 0.6s (36 ticks) ahead of the bottleneck so player sees buildup in slow motion
+      const leadTick = Math.max(0, bn.tick - 36);
+      handleSeekReplay(leadTick);
+      setReplayPlaying(true);
+      replayPlayingRef.current = true;
+    },
+    [handleSeekReplay]
+  );
+
+  const handleJumpNextBottleneck = useCallback(() => {
+    const tape = replayTapeRef.current;
+    if (!tape || tape.diagnostics.bottlenecks.length === 0) return;
+    const nowTick = stateRef.current.simTick;
+    const nextBn =
+      tape.diagnostics.bottlenecks.find((b) => b.tick > nowTick + 45) ??
+      tape.diagnostics.bottlenecks[0];
+    handleJumpToBottleneck(nextBn);
+  }, [handleJumpToBottleneck]);
+
+  const handleExitReplay = useCallback(() => {
+    replayTapeRef.current = null;
+    replayEventCursorRef.current = 0;
+    simAccumRef.current = 0;
+    setActiveReplayTape(null);
+    setReplayPlaying(false);
+    replayPlayingRef.current = false;
+    setReplayTick(0);
+    setReplayRecentEvent(null);
+    setPressedCodes({});
+
+    const target = replayReturnTargetRef.current;
+    if (target === 'summary' && savedGameoverStateRef.current) {
+      const saved = savedGameoverStateRef.current;
+      stateRef.current = saved.state;
+      setSummary(saved.summary);
+      document.body.dataset.state = 'gameover';
+      setMode('gameover');
+      const nextHud = buildHudSnapshot(saved.state);
+      lastHudRef.current = nextHud;
+      setHud(nextHud);
+      return;
+    }
+
+    handleReturnToTitle();
+    if (target === 'saved') {
+      setSavedReplaysOpen(true);
+    }
+  }, [handleReturnToTitle]);
 
   // Support ?autostart=1 for instant entry into gameplay
   useEffect(() => {
@@ -506,6 +852,7 @@ export default function App() {
       canvas.height = Math.floor(height * dpr);
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
+      needsCanvasRedrawRef.current = true;
     };
     resize();
 
@@ -515,7 +862,9 @@ export default function App() {
     let rafId = 0;
     let lastTime = performance.now();
     let hudAccum = 0;
+    let idleRenderAccum = 0;
     let lastStateMode: GameMode = stateRef.current.mode;
+    let lastRenderedGuide: GuideMode = guideModeRef.current;
 
     const frame = (now: number) => {
       const rawDt = (now - lastTime) / 1000;
@@ -523,30 +872,106 @@ export default function App() {
       const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
       const st = stateRef.current;
-      stepSimulation(st, dt);
+      let visualDt = dt;
+
+      if (st.mode === 'playing') {
+        simAccumRef.current = Math.min(simAccumRef.current + dt, REPLAY_FIXED_DT * 5);
+        while (simAccumRef.current >= REPLAY_FIXED_DT && st.mode === 'playing') {
+          stepSimulation(st, REPLAY_FIXED_DT);
+          simAccumRef.current -= REPLAY_FIXED_DT;
+        }
+      } else if (st.mode === 'replay') {
+        const tape = replayTapeRef.current;
+        if (tape && replayPlayingRef.current && st.simTick < tape.totalTicks) {
+          const scaledDt = dt * replaySpeedRef.current;
+          visualDt = scaledDt;
+          simAccumRef.current = Math.min(simAccumRef.current + scaledDt, REPLAY_FIXED_DT * 6);
+          let latestEvent: ReplayInputEvent | null = null;
+          while (
+            simAccumRef.current >= REPLAY_FIXED_DT &&
+            st.simTick < tape.totalTicks &&
+            replayPlayingRef.current
+          ) {
+            while (
+              replayEventCursorRef.current < tape.events.length &&
+              tape.events[replayEventCursorRef.current].tick <= st.simTick
+            ) {
+              const ev = tape.events[replayEventCursorRef.current];
+              const res = applyReplayEvent(st, ev);
+              latestEvent = ev;
+              if (ev.kind === 'key') {
+                flashKeyCode(ev.code, res.hit ? 'hit' : 'miss');
+              } else if (ev.kind === 'carriage') {
+                flashKeyCode('Enter', 'hit');
+              }
+              replayEventCursorRef.current++;
+            }
+            stepSimulation(st, REPLAY_FIXED_DT);
+            simAccumRef.current -= REPLAY_FIXED_DT;
+          }
+          if (latestEvent) {
+            setReplayRecentEvent(latestEvent);
+          }
+          if (st.simTick >= tape.totalTicks) {
+            replayPlayingRef.current = false;
+            setReplayPlaying(false);
+            setReplayTick(tape.totalTicks);
+          }
+        } else {
+          visualDt = 0;
+        }
+      } else {
+        stepSimulation(st, dt);
+      }
 
       // Process newly emitted events for procedural audio + particle bursts
       if (st.events.length > 0) {
-        soundRef.current?.processEvents(st.events);
+        if (!mutedRef.current) {
+          soundRef.current?.processEvents(st.events);
+        }
         rendererRef.current?.emitFromEvents(st.events);
         st.events.length = 0;
       }
 
-      // Render 60fps canvas
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const reservedKeyboardPx =
-        st.mode === 'title'
-          ? 0
-          : guideModeRef.current === 'hidden'
-            ? 44
-            : 212;
-      rendererRef.current?.render(ctx, width, height, st, dt, reservedKeyboardPx);
-      ctx.restore();
+      // Render canvas at 60fps during live action; throttle behind static pause/summary modals
+      const isStaticBackground =
+        st.mode === 'paused' ||
+        st.mode === 'gameover' ||
+        (st.mode === 'replay' && !replayPlayingRef.current) ||
+        (st.mode === 'title' && anyOverlayOpenRef.current);
+
+      idleRenderAccum += dt;
+      const shouldRenderCanvas =
+        !isStaticBackground ||
+        needsCanvasRedrawRef.current ||
+        st.mode !== lastStateMode ||
+        guideModeRef.current !== lastRenderedGuide ||
+        idleRenderAccum >= 0.4;
+
+      if (shouldRenderCanvas) {
+        idleRenderAccum = 0;
+        needsCanvasRedrawRef.current = false;
+        lastRenderedGuide = guideModeRef.current;
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const reservedKeyboardPx =
+          st.mode === 'title'
+            ? 0
+            : st.mode === 'replay'
+              ? guideModeRef.current === 'hidden'
+                ? 156
+                : 364
+              : guideModeRef.current === 'hidden'
+                ? 44
+                : 212;
+        rendererRef.current?.render(ctx, width, height, st, visualDt, reservedKeyboardPx);
+        ctx.restore();
+      }
 
       // Only reconcile React HUD when discrete values actually change
       hudAccum += dt;
-      if (hudAccum >= 0.14 || st.mode !== lastStateMode) {
+      if (hudAccum >= 0.1 || st.mode !== lastStateMode) {
+        const prevMode = lastStateMode;
         hudAccum = 0;
         lastStateMode = st.mode;
 
@@ -563,32 +988,54 @@ export default function App() {
           setNextChar(nc);
         }
 
-        const dimmed = st.combo >= 14 && st.hesitationTimer < 1.35;
+        const dimmed = st.mode === 'playing' && st.combo >= 14 && st.hesitationTimer < 1.35;
         if (dimmed !== lastDimmedRef.current) {
           lastDimmedRef.current = dimmed;
           setIsAdaptiveDimmed(dimmed);
         }
 
-        if (st.mode === 'gameover' && st.frozenSummary) {
+        if (st.mode === 'replay') {
+          setReplayTick(st.simTick);
+        }
+
+        if (
+          st.mode === 'gameover' &&
+          st.frozenSummary &&
+          (prevMode !== 'gameover' || finalizedRunSeedRef.current !== st.runSeed)
+        ) {
           setMode('gameover');
           setSummary(st.frozenSummary);
-          const newBest = Math.max(bestScoreRef.current, st.frozenSummary.score);
+          finalizeLastRunTape(st);
+          const frozen = st.frozenSummary;
+          const newBest = Math.max(bestScoreRef.current, frozen.score);
           let newUnlocked = highestUnlockedRef.current;
           if (
-            st.frozenSummary.outcome === 'victory' &&
-            st.frozenSummary.actIndex + 1 > newUnlocked
+            frozen.runType === 'campaign' &&
+            frozen.outcome === 'victory' &&
+            frozen.actIndex + 1 > newUnlocked
           ) {
-            newUnlocked = Math.min(ACTS.length - 1, st.frozenSummary.actIndex + 1);
+            newUnlocked = Math.min(ACTS.length - 1, frozen.actIndex + 1);
           }
-          if (newBest !== bestScoreRef.current || newUnlocked !== highestUnlockedRef.current) {
+          const newEndlessWave =
+            frozen.runType === 'endless'
+              ? Math.max(bestEndlessWaveRef.current, frozen.waveReached)
+              : bestEndlessWaveRef.current;
+          if (
+            newBest !== bestScoreRef.current ||
+            newUnlocked !== highestUnlockedRef.current ||
+            newEndlessWave !== bestEndlessWaveRef.current
+          ) {
             bestScoreRef.current = newBest;
             highestUnlockedRef.current = newUnlocked;
+            bestEndlessWaveRef.current = newEndlessWave;
             setBestScore(newBest);
             setHighestUnlockedAct(newUnlocked);
+            setBestEndlessWave(newEndlessWave);
             persistProgress({
               layoutId: layoutIdRef.current,
               highestUnlockedAct: newUnlocked,
               bestScore: newBest,
+              bestEndlessWave: newEndlessWave,
               guideMode: guideModeRef.current,
             });
           }
@@ -604,7 +1051,7 @@ export default function App() {
       ro.disconnect();
       soundRef.current?.dispose();
     };
-  }, []);
+  }, [finalizeLastRunTape, flashKeyCode]);
 
   // Unified global keyboard hub
   useEffect(() => {
@@ -630,7 +1077,13 @@ export default function App() {
           const insideDialog = active?.closest('[role="dialog"]');
           if (!insideDialog) {
             e.preventDefault();
-            handleStart(selectedAct);
+            if (selectedMode === 'daily') {
+              handleStartDaily();
+            } else if (selectedMode === 'endless') {
+              handleStartEndless();
+            } else {
+              handleStart(selectedAct);
+            }
           }
         }
         return;
@@ -649,6 +1102,20 @@ export default function App() {
         return;
       }
 
+      if (st.mode === 'replay') {
+        if (e.key === 'Escape' && !e.repeat) {
+          e.preventDefault();
+          handleExitReplay();
+          return;
+        }
+        if (e.key === ' ' && !e.repeat) {
+          e.preventDefault();
+          handleToggleReplayPlay();
+          return;
+        }
+        return;
+      }
+
       // Playing mode input hygiene
       if (e.key === 'Escape' && !e.repeat) {
         e.preventDefault();
@@ -659,6 +1126,11 @@ export default function App() {
       if (e.key === 'Tab') {
         e.preventDefault();
         st.lockedTargetId = null;
+        recordingEventsRef.current.push({
+          tick: st.simTick,
+          t: st.simTick * REPLAY_FIXED_DT,
+          kind: 'tab',
+        });
         const suggested = getSuggestedTarget(st);
         const nc = suggested?.nextChar ?? null;
         lastNextCharRef.current = nc;
@@ -669,6 +1141,11 @@ export default function App() {
       if (e.key === 'Enter' && !e.repeat) {
         e.preventDefault();
         if (triggerCarriageReturn(st)) {
+          recordingEventsRef.current.push({
+            tick: st.simTick,
+            t: st.simTick * REPLAY_FIXED_DT,
+            kind: 'carriage',
+          });
           flashKeyCode('Enter', 'hit');
           if (st.events.length > 0) {
             soundRef.current?.processEvents(st.events);
@@ -692,7 +1169,25 @@ export default function App() {
       if (e.key.length === 1) {
         if (e.key === ' ') e.preventDefault();
         soundRef.current?.unlock();
+        const expectedBefore = getSuggestedTarget(st)?.nextChar;
         const res = handleKeyInput(st, e.key);
+        const nowTick = st.simTick;
+        const nowMs = Math.round(nowTick * REPLAY_FIXED_DT * 1000);
+        const deltaMs =
+          lastRecordedKeyMsRef.current === null
+            ? 0
+            : Math.max(0, nowMs - lastRecordedKeyMsRef.current);
+        lastRecordedKeyMsRef.current = nowMs;
+        recordingEventsRef.current.push({
+          tick: nowTick,
+          t: nowTick * REPLAY_FIXED_DT,
+          kind: 'key',
+          char: e.key,
+          code: e.code,
+          hit: res.hit,
+          expected: expectedBefore,
+          deltaMs,
+        });
         flashKeyCode(e.code, res.hit ? 'hit' : 'miss');
         if (st.events.length > 0) {
           soundRef.current?.processEvents(st.events);
@@ -729,12 +1224,17 @@ export default function App() {
       document.removeEventListener('visibilitychange', clearStuckKeys);
     };
   }, [
+    selectedMode,
     selectedAct,
     handleStart,
+    handleStartDaily,
+    handleStartEndless,
     handlePause,
     handleResume,
     handleCycleGuide,
     handleToggleMute,
+    handleExitReplay,
+    handleToggleReplayPlay,
     flashKeyCode,
     syncUiFromEngine,
   ]);
@@ -744,10 +1244,14 @@ export default function App() {
     handleStart(nextIdx);
   }, [handleStart]);
 
-  const handleOpenLeaderboard = useCallback((actFilter: number | 'all' = 'all') => {
-    setLeaderboardActFilter(actFilter);
-    setLeaderboardOpen(true);
-  }, []);
+  const handleOpenLeaderboard = useCallback(
+    (modeTab: RunType = 'campaign', actFilter: number | 'all' = 'all') => {
+      setLeaderboardMode(modeTab);
+      setLeaderboardActFilter(actFilter);
+      setLeaderboardOpen(true);
+    },
+    []
+  );
 
   const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
     soundRef.current?.unlock();
@@ -849,6 +1353,12 @@ export default function App() {
           // ignore
         }
       }
+      if (summary.runType === 'daily') {
+        return await publishDailyScore(activeUser, chosenName, summary, layoutIdRef.current);
+      }
+      if (summary.runType === 'endless') {
+        return await publishEndlessScore(activeUser, chosenName, summary, layoutIdRef.current);
+      }
       return await publishLeaderboardScore(
         activeUser,
         chosenName,
@@ -857,6 +1367,13 @@ export default function App() {
       );
     },
     [summary, user]
+  );
+
+  const isLastRunSaved = Boolean(
+    lastRunTape && savedReplays.some((r) => r.id === lastRunTape.id)
+  );
+  const isActiveReplaySaved = Boolean(
+    activeReplayTape && savedReplays.some((r) => r.id === activeReplayTape.id)
   );
 
   return (
@@ -872,64 +1389,116 @@ export default function App() {
       {mode === 'title' && (
         <TitleOverlay
           layoutId={layoutId}
+          selectedMode={selectedMode}
           selectedAct={selectedAct}
           highestUnlockedAct={highestUnlockedAct}
           bestScore={bestScore}
+          bestEndlessWave={bestEndlessWave}
           activeThemeId={activeThemeId}
           musicEnabled={settings.musicEnabled}
+          savedReplaysCount={savedReplays.length}
           onSelectLayout={handleSelectLayout}
+          onSelectMode={setSelectedMode}
           onSelectAct={setSelectedAct}
           onStart={handleStart}
-          onOpenLeaderboard={() => handleOpenLeaderboard('all')}
+          onStartDaily={handleStartDaily}
+          onStartEndless={handleStartEndless}
+          onOpenLeaderboard={(tab) => handleOpenLeaderboard(tab ?? selectedMode, 'all')}
+          onOpenSavedReplays={() => setSavedReplaysOpen(true)}
           onOpenAudioArchive={() => setAudioArchiveOpen(true)}
           onOpenSettings={handleOpenSettings}
         />
       )}
 
       {/* Active Gameplay HUD & Diegetic Mechanical Keyboard Console */}
+      {mode !== 'title' && mode !== 'replay' && (
+        <GameHud
+          hud={hud}
+          muted={muted}
+          guideMode={guideMode}
+          onToggleMute={handleToggleMute}
+          onCycleGuide={handleCycleGuide}
+          onOpenSettings={handleOpenSettings}
+          onPause={handlePause}
+          onCarriageReturn={handleCarriageReturn}
+        />
+      )}
+
+      {/* Slow-Motion Match Replay Overlay */}
+      {mode === 'replay' && activeReplayTape && (
+        <ReplayOverlay
+          tape={activeReplayTape}
+          hud={hud}
+          currentTick={replayTick}
+          isPlaying={replayPlaying}
+          speed={replaySpeed}
+          muted={muted}
+          guideMode={guideMode}
+          isSaved={isActiveReplaySaved}
+          recentEvent={replayRecentEvent}
+          onTogglePlay={handleToggleReplayPlay}
+          onRestart={handleRestartReplay}
+          onChangeSpeed={setReplaySpeed}
+          onSeek={handleSeekReplay}
+          onJumpToBottleneck={handleJumpToBottleneck}
+          onJumpNextBottleneck={handleJumpNextBottleneck}
+          onToggleMute={handleToggleMute}
+          onSaveReplay={() => handleSaveReplay(activeReplayTape)}
+          onExit={handleExitReplay}
+        />
+      )}
+
+      {/* Diegetic Mechanical Keyboard Console (active during gameplay and slow-motion replay) */}
       {mode !== 'title' && (
-        <>
-          <GameHud
-            hud={hud}
-            muted={muted}
-            guideMode={guideMode}
-            onToggleMute={handleToggleMute}
-            onCycleGuide={handleCycleGuide}
-            onOpenSettings={handleOpenSettings}
-            onPause={handlePause}
-            onCarriageReturn={handleCarriageReturn}
-          />
-          <DiegeticKeyboard
-            layoutId={layoutId}
-            nextChar={nextChar}
-            pressedCodes={pressedCodes}
-            guideMode={guideMode}
-            isAdaptiveDimmed={isAdaptiveDimmed}
-            carriageReady={hud.carriageCharge >= 100}
-            onCycleGuide={handleCycleGuide}
-          />
-        </>
+        <DiegeticKeyboard
+          layoutId={mode === 'replay' && activeReplayTape ? activeReplayTape.layoutId : layoutId}
+          nextChar={nextChar}
+          pressedCodes={pressedCodes}
+          guideMode={mode === 'replay' ? (guideMode === 'hidden' ? 'hidden' : 'always') : guideMode}
+          isAdaptiveDimmed={mode === 'replay' ? false : isAdaptiveDimmed}
+          carriageReady={hud.carriageCharge >= 100}
+          onCycleGuide={handleCycleGuide}
+        />
       )}
 
       {/* Pause, Victory, or Defeat Modal */}
-      {(mode === 'paused' || mode === 'gameover') && !settingsOpen && !audioArchiveOpen && (
-        <StatusModal
-          mode={mode}
-          layoutId={layoutId}
-          summary={summary}
-          currentActIndex={stateRef.current.actIndex}
-          user={user}
-          authLoading={authLoading}
-          savedNickname={savedNickname}
-          onResume={handleResume}
-          onRestart={() => handleStart(stateRef.current.actIndex)}
-          onNextAct={handleNextAct}
-          onSelectLayout={handleSelectLayout}
-          onReturnToTitle={handleReturnToTitle}
-          onPublishScore={handlePublishScore}
-          onOpenLeaderboard={handleOpenLeaderboard}
-        />
-      )}
+      {(mode === 'paused' || mode === 'gameover') &&
+        !settingsOpen &&
+        !audioArchiveOpen &&
+        !savedReplaysOpen && (
+          <StatusModal
+            mode={mode}
+            runType={stateRef.current.runType}
+            layoutId={layoutId}
+            summary={summary}
+            lastRunTape={lastRunTape}
+            isLastRunSaved={isLastRunSaved}
+            currentActIndex={stateRef.current.actIndex}
+            user={user}
+            authLoading={authLoading}
+            savedNickname={savedNickname}
+            onResume={handleResume}
+            onRestart={handleRestartCurrent}
+            onNextAct={handleNextAct}
+            onSelectLayout={handleSelectLayout}
+            onReturnToTitle={handleReturnToTitle}
+            onPublishScore={handlePublishScore}
+            onOpenLeaderboard={handleOpenLeaderboard}
+            onWatchReplay={(tape, speed = 0.5) => startReplayPlayback(tape, speed, 'summary')}
+            onSaveReplay={handleSaveReplay}
+            onOpenSavedReplays={() => setSavedReplaysOpen(true)}
+          />
+        )}
+
+      {/* Saved Replays Archive Modal */}
+      <SavedReplaysModal
+        open={savedReplaysOpen}
+        replays={savedReplays}
+        onClose={() => setSavedReplaysOpen(false)}
+        onWatch={(tape, speed) => startReplayPlayback(tape, speed, 'saved')}
+        onDelete={handleDeleteSavedReplay}
+        onRename={handleRenameSavedReplay}
+      />
 
       {/* Audio Archive Modal */}
       <AudioArchiveModal
@@ -978,6 +1547,7 @@ export default function App() {
         open={leaderboardOpen}
         user={user}
         authLoading={authLoading}
+        initialMode={leaderboardMode}
         initialActFilter={leaderboardActFilter}
         onClose={() => setLeaderboardOpen(false)}
         onSignIn={handleSignIn}

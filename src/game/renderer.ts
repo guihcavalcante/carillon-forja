@@ -270,7 +270,8 @@ export class CarillonRenderer {
     dt: number,
     keyboardReservedPx: number
   ) {
-    this.astrolabeAngle += dt * (state.mode === 'playing' ? 0.16 + state.multiplier * 0.025 : 0.11);
+    const isActiveArena = state.mode === 'playing' || state.mode === 'replay';
+    this.astrolabeAngle += dt * (isActiveArena ? 0.16 + state.multiplier * 0.025 : 0.11);
 
     // Smoothly shift centerpiece right in Title screen for negative-space composition on left
     const targetOffset = state.mode === 'title' ? 0.16 : 0;
@@ -301,7 +302,7 @@ export class CarillonRenderer {
     }
 
     // Subtle Eclipse / Golden Anomaly atmospheric tint
-    if (state.anomalyTimer > 0 && state.mode === 'playing') {
+    if (state.anomalyTimer > 0 && isActiveArena) {
       const a = Math.min(1, state.anomalyTimer / 1.5) * 0.12;
       ctx.fillStyle = `rgba(69, 184, 154, ${a})`;
       ctx.fillRect(0, 0, width, height);
@@ -444,7 +445,7 @@ export class CarillonRenderer {
     }
 
     // 9. Wave / Boss Banner inside arena
-    if (state.mode === 'playing' && state.waveBannerTimer > 0) {
+    if (isActiveArena && state.waveBannerTimer > 0) {
       const alpha = Math.min(1, state.waveBannerTimer * 1.4, (2.6 - state.waveBannerTimer) * 3 + 0.2);
       ctx.save();
       ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
@@ -461,7 +462,7 @@ export class CarillonRenderer {
     ctx.restore();
 
     // 10. Peripheral low-HP crimson vignette (gaze-routed warning)
-    if (state.mode === 'playing' && state.hp <= 2 && state.hp > 0) {
+    if (isActiveArena && state.hp <= 2 && state.hp > 0) {
       const pulse = 0.5 + 0.5 * Math.sin(this.astrolabeAngle * 14);
       const intensity = state.hp === 1 ? 0.26 + pulse * 0.14 : 0.12 + pulse * 0.06;
       const vig = ctx.createRadialGradient(
@@ -547,7 +548,7 @@ export class CarillonRenderer {
     });
 
     // Subtle breathing pendulum cadence ring around the Bell Core
-    if (state.mode === 'playing') {
+    if (state.mode === 'playing' || state.mode === 'replay') {
       const beatWave = Math.sin(state.rhythmPhase * Math.PI);
       const pulseR = 62 + beatWave * 14;
       ctx.strokeStyle = `rgba(212, 168, 85, ${(0.12 + beatWave * 0.14).toFixed(3)})`;

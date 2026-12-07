@@ -1,8 +1,13 @@
 import React from 'react';
 import { Settings } from 'lucide-react';
 import { GuideMode } from './DiegeticKeyboard';
+import { RunType } from '../game/modes';
 
 export interface HudSnapshot {
+  runType: RunType;
+  dailySeedCode: string | null;
+  endlessTierLabel: string;
+  bossesDefeated: number;
   hp: number;
   maxHp: number;
   crackedFlash: boolean;
@@ -133,13 +138,43 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
 
         <div className="flex items-center gap-2 text-xs text-[#C9C1B4]">
-          <span className="font-semibold text-[#F2CF83]">Ato {hud.actRoman}</span>
-          <span aria-hidden="true">·</span>
-          <span>{hud.actTitle}</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">
-            {hud.boss ? 'Chefe' : `Onda ${hud.waveNumber}/${hud.wavesTotal}`}
-          </span>
+          {hud.runType === 'daily' ? (
+            <>
+              <span className="font-semibold text-[#F2CF83]">Desafio Diário</span>
+              {hud.dailySeedCode && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-[#D4A855]">{hud.dailySeedCode}</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {hud.boss ? 'Chefe do Dia' : `Onda ${hud.waveNumber}/${hud.wavesTotal}`}
+              </span>
+            </>
+          ) : hud.runType === 'endless' ? (
+            <>
+              <span className="font-semibold text-[#F2CF83]">Modo Infinito</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono font-semibold text-[#F2ECE0] tabular-nums">
+                Onda {hud.waveNumber}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate max-w-[180px]">
+                {hud.boss ? 'Sentinela' : hud.endlessTierLabel}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="font-semibold text-[#F2CF83]">Ato {hud.actRoman}</span>
+              <span aria-hidden="true">·</span>
+              <span>{hud.actTitle}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {hud.boss ? 'Chefe' : `Onda ${hud.waveNumber}/${hud.wavesTotal}`}
+              </span>
+            </>
+          )}
         </div>
 
         {hud.carriageCharge >= 100 && (

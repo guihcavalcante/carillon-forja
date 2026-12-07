@@ -26,4 +26,6 @@ export async function testFirestoreConnection(): Promise<void> {
   }
 }
 
-testFirestoreConnection();
+if (typeof window !== 'undefined') {
+  testFirestoreConnection();
+}

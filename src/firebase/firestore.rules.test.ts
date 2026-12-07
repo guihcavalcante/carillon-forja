@@ -1,13 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildDailySlotId,
+  buildEndlessSlotId,
   buildLeaderboardSlotId,
   evaluateCreateInvariant,
+  evaluateDailyCreateInvariant,
+  evaluateEndlessCreateInvariant,
   evaluateListQueryInvariant,
   evaluateUpdateInvariant,
+  isBetterEndlessRun,
   isBetterLeaderboardRun,
   sanitizePlayerName,
+  sortEndlessEntries,
   sortLeaderboardEntries,
+  EndlessLeaderboardEntryRecord,
   LeaderboardEntryRecord,
 } from './leaderboardValidation';
 
@@ -224,5 +231,106 @@ test('Leaderboard sorting tie-breakers and sanitizer behave deterministically', 
   assert.equal(
     isBetterLeaderboardRun({ wpm: 80, accuracy: 98, score: 2500 }, { wpm: 75, accuracy: 96, score: 2100 }),
     false
+  );
+});
+
+test('Daily Challenge Firestore invariants enforce deterministic slot, dateKey, and seedCode', () => {
+  const auth = { uid: 'player_daily_7', emailVerified: true };
+  const dateKey = '2026-12-06';
+  const slotId = buildDailySlotId(auth.uid, dateKey);
+  const validDaily = {
+    userId: auth.uid,
+    playerName: 'Sineiro Diurno',
+    dateKey,
+    seedCode: '#4F9A',
+    score: 5400,
+    wpm: 94,
+    accuracy: 98,
+    maxCombo: 65,
+    layoutId: 'us-ansi',
+    outcome: 'victory',
+    isPublic: true,
+    createdAt: SERVER_TIME,
+    updatedAt: SERVER_TIME,
+  };
+
+  assert.equal(evaluateDailyCreateInvariant(auth, slotId, validDaily, SERVER_TIME).allowed, true);
+  // Forged dateKey rejected
+  assert.equal(
+    evaluateDailyCreateInvariant(auth, `${auth.uid}_daily_today`, { ...validDaily, dateKey: 'today' }, SERVER_TIME)
+      .allowed,
+    false
+  );
+  // Forged seedCode rejected
+  assert.equal(
+    evaluateDailyCreateInvariant(auth, slotId, { ...validDaily, seedCode: 'HACK!' }, SERVER_TIME).allowed,
+    false
+  );
+  // Wrong slot rejected
+  assert.equal(
+    evaluateDailyCreateInvariant(auth, `${auth.uid}_daily_2026-12-07`, validDaily, SERVER_TIME).allowed,
+    false
+  );
+});
+
+test('Endless Mode Firestore invariants and wave/score sorting work accurately', () => {
+  const auth = { uid: 'player_inf_9', emailVerified: true };
+  const slotId = buildEndlessSlotId(auth.uid);
+  const validEndless = {
+    userId: auth.uid,
+    playerName: 'Forjador Eterno',
+    waveReached: 12,
+    bossesDefeated: 2,
+    enemiesDefeated: 148,
+    score: 42500,
+    wpm: 105,
+    accuracy: 96,
+    maxCombo: 110,
+    layoutId: 'us-ansi',
+    isPublic: true,
+    createdAt: SERVER_TIME,
+    updatedAt: SERVER_TIME,
+  };
+
+  assert.equal(evaluateEndlessCreateInvariant(auth, slotId, validEndless, SERVER_TIME).allowed, true);
+  // Wave 0 or >500 rejected
+  assert.equal(
+    evaluateEndlessCreateInvariant(auth, slotId, { ...validEndless, waveReached: 0 }, SERVER_TIME).allowed,
+    false
+  );
+  assert.equal(
+    evaluateEndlessCreateInvariant(auth, slotId, { ...validEndless, waveReached: 999 }, SERVER_TIME).allowed,
+    false
+  );
+  // Shadow field rejected
+  assert.equal(
+    evaluateEndlessCreateInvariant(auth, slotId, { ...validEndless, godMode: true }, SERVER_TIME).allowed,
+    false
+  );
+
+  const base: Omit<EndlessLeaderboardEntryRecord, 'id' | 'playerName' | 'waveReached' | 'score' | 'wpm'> = {
+    userId: 'u1',
+    bossesDefeated: 1,
+    enemiesDefeated: 50,
+    accuracy: 96,
+    maxCombo: 40,
+    layoutId: 'us-ansi',
+    isPublic: true,
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  };
+  const rows: EndlessLeaderboardEntryRecord[] = [
+    { ...base, id: '1', playerName: 'Alpha', waveReached: 8, score: 15000, wpm: 90 },
+    { ...base, id: '2', playerName: 'Beta', waveReached: 11, score: 22000, wpm: 84 },
+    { ...base, id: '3', playerName: 'Gamma', waveReached: 11, score: 26000, wpm: 88 },
+  ];
+
+  assert.deepEqual(
+    sortEndlessEntries(rows, 'waveReached').map((r) => r.playerName),
+    ['Gamma', 'Beta', 'Alpha']
+  );
+  assert.equal(
+    isBetterEndlessRun({ waveReached: 7, score: 10000, wpm: 80, accuracy: 95 }, { waveReached: 9, score: 9000, wpm: 78, accuracy: 94 }),
+    true
   );
 });

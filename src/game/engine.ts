@@ -6,8 +6,16 @@ import {
   getCompatiblePoolForAct,
   getSingleGlyphPoolForAct,
 } from './curriculum';
+import {
+  createSeededRng,
+  DailyChallengeSpec,
+  generateDailyChallenge,
+  getDailyDateKey,
+  getEndlessWaveConfig,
+  RunType,
+} from './modes';
 
-export type GameMode = 'title' | 'playing' | 'paused' | 'gameover';
+export type GameMode = 'title' | 'playing' | 'paused' | 'gameover' | 'replay';
 export type GameOutcome = 'none' | 'victory' | 'defeat';
 
 export type EnemyArchetype = 'moth' | 'beetle' | 'pendulum' | 'obelisk' | 'shard' | 'spark';
@@ -122,6 +130,9 @@ export interface WeakKeyStat {
 }
 
 export interface FrozenRunSummary {
+  runType: RunType;
+  dailyDateKey: string | null;
+  dailySeedCode: string | null;
   outcome: 'victory' | 'defeat';
   actIndex: number;
   actRoman: string;
@@ -133,6 +144,7 @@ export interface FrozenRunSummary {
   maxCombo: number;
   enemiesDefeated: number;
   bossDefeated: boolean;
+  bossesDefeated: number;
   bossHpRemainingPct: number;
   waveReached: number;
   totalWaves: number;
@@ -142,6 +154,15 @@ export interface FrozenRunSummary {
 
 export interface GameEngineState {
   mode: GameMode;
+  runType: RunType;
+  runSeed: string;
+  simRng: () => number;
+  simTick: number;
+  dailySpec: DailyChallengeSpec | null;
+  dailyDateKey: string | null;
+  dailyRng: (() => number) | null;
+  endlessTierLabel: string;
+  bossesDefeated: number;
   outcome: GameOutcome;
   layoutId: LayoutId;
   actIndex: number;
@@ -252,15 +273,33 @@ export function getWeakestKeys(keyMisses: Record<string, number>, limit = 3): We
     .map(([char, misses]) => ({ char, misses }));
 }
 
+function createDefaultRunSeed(): string {
+  const rand = Math.floor(Math.random() * 0xffffffff)
+    .toString(16)
+    .padStart(8, '0');
+  return `run_${Date.now().toString(36)}_${rand}`;
+}
+
 export function createInitialState(
   layoutId: LayoutId = 'us-ansi',
   actIndex = 0,
   bestScore = 0,
-  mode: GameMode = 'title'
+  mode: GameMode = 'title',
+  runSeed?: string
 ): GameEngineState {
   const act = getAct(actIndex);
+  const seed = runSeed ?? createDefaultRunSeed();
   return {
     mode,
+    runType: 'campaign',
+    runSeed: seed,
+    simRng: createSeededRng(`carillon_run:${seed}`),
+    simTick: 0,
+    dailySpec: null,
+    dailyDateKey: null,
+    dailyRng: null,
+    endlessTierLabel: '',
+    bossesDefeated: 0,
     outcome: 'none',
     layoutId,
     actIndex: act.index,
@@ -324,10 +363,67 @@ export function startActRun(
   state: GameEngineState,
   actIndex: number,
   layoutId: LayoutId,
-  bestScore: number
+  bestScore: number,
+  runSeed?: string
 ): GameEngineState {
-  const next = createInitialState(layoutId, actIndex, bestScore, 'playing');
+  void state;
+  const next = createInitialState(layoutId, actIndex, bestScore, 'playing', runSeed);
   return next;
+}
+
+export function startDailyRun(
+  layoutId: LayoutId,
+  dateKey: string = getDailyDateKey(),
+  bestScore = 0
+): GameEngineState {
+  const dailySpec = generateDailyChallenge(dateKey, layoutId);
+  const dailyRng = createSeededRng(`carillon_daily_runtime:${dailySpec.dateKey}`);
+  const next = createInitialState(layoutId, 2, bestScore, 'playing', dailySpec.dateKey);
+  next.runType = 'daily';
+  next.dailySpec = dailySpec;
+  next.dailyDateKey = dailySpec.dateKey;
+  next.dailyRng = dailyRng;
+  next.simRng = dailyRng;
+  next.beatBpm = 104;
+  next.waveBannerText = `Desafio Diário · ${dailySpec.title}`;
+  next.waveBannerTimer = 2.5;
+  return next;
+}
+
+export function startEndlessRun(
+  layoutId: LayoutId,
+  bestScore = 0,
+  runSeed?: string
+): GameEngineState {
+  const waveCfg = getEndlessWaveConfig(0);
+  const next = createInitialState(layoutId, waveCfg.effectiveActIndex, bestScore, 'playing', runSeed);
+  next.runType = 'endless';
+  next.endlessTierLabel = waveCfg.tierLabel;
+  next.beatBpm = 98;
+  next.waveBannerText = `Modo Infinito · Onda 1 · ${waveCfg.tierLabel}`;
+  next.waveBannerTimer = 2.5;
+  return next;
+}
+
+export function createReplayEngineState(params: {
+  runType: RunType;
+  actIndex: number;
+  dailyDateKey: string | null;
+  layoutId: LayoutId;
+  seed: string;
+  bestScore?: number;
+}): GameEngineState {
+  const best = params.bestScore ?? 0;
+  let state: GameEngineState;
+  if (params.runType === 'daily') {
+    state = startDailyRun(params.layoutId, params.dailyDateKey ?? params.seed, best);
+  } else if (params.runType === 'endless') {
+    state = startEndlessRun(params.layoutId, best, params.seed);
+  } else {
+    state = createInitialState(params.layoutId, params.actIndex, best, 'replay', params.seed);
+  }
+  state.mode = 'replay';
+  return state;
 }
 
 function pushCallout(
@@ -381,52 +477,72 @@ function pickUniqueWord(
 
 export function spawnWaveEnemy(
   state: GameEngineState,
-  rng: () => number = Math.random,
+  rng?: () => number,
   forcedArchetype?: EnemyArchetype
 ): EnemyEntity {
-  const act = getAct(state.actIndex);
-  const pool = getCompatiblePoolForAct(state.layoutId, state.actIndex, state.waveIndex);
+  const effectiveRng =
+    state.runType === 'daily' && state.dailyRng ? state.dailyRng : (rng ?? state.simRng);
+  const margin = 120;
 
   let archetype: EnemyArchetype = forcedArchetype ?? 'moth';
-  if (!forcedArchetype) {
-    const roll = rng();
-    if (state.actIndex === 0) {
-      archetype = state.waveIndex === 0 ? 'moth' : roll < 0.72 ? 'moth' : 'beetle';
-    } else if (state.actIndex === 1) {
-      archetype = roll < 0.55 ? 'moth' : roll < 0.85 ? 'beetle' : 'pendulum';
-    } else {
-      archetype =
-        roll < 0.38
-          ? 'moth'
-          : roll < 0.62
-            ? 'beetle'
-            : roll < 0.82
-              ? 'pendulum'
-              : 'obelisk';
+  let word = '';
+  let x = margin + effectiveRng() * (state.arenaWidth - margin * 2);
+  let y = 48 + effectiveRng() * 24;
+  let baseSpeed = getAct(state.actIndex).baseSpeed * (1 + state.waveIndex * 0.09);
+
+  if (state.runType === 'daily' && state.dailySpec && !forcedArchetype) {
+    const waveList = state.dailySpec.waveEnemies[state.waveIndex] ?? state.dailySpec.waveEnemies[0];
+    const spec = waveList[state.enemiesSpawnedInWave % waveList.length];
+    archetype = spec.archetype;
+    word = spec.word;
+    x = margin + spec.laneRatio * (state.arenaWidth - margin * 2);
+    y = 54;
+    baseSpeed = state.dailySpec.baseSpeed * (1 + state.waveIndex * 0.1);
+  } else {
+    const endlessCfg = state.runType === 'endless' ? getEndlessWaveConfig(state.waveIndex) : null;
+    const effectiveActIndex = endlessCfg ? endlessCfg.effectiveActIndex : state.actIndex;
+    const effectiveWaveForPool = endlessCfg ? state.waveIndex % 2 : state.waveIndex;
+    const pool = getCompatiblePoolForAct(state.layoutId, effectiveActIndex, effectiveWaveForPool);
+
+    if (!forcedArchetype) {
+      const roll = effectiveRng();
+      if (effectiveActIndex === 0) {
+        archetype = state.waveIndex === 0 ? 'moth' : roll < 0.72 ? 'moth' : 'beetle';
+      } else if (effectiveActIndex === 1) {
+        archetype = roll < 0.55 ? 'moth' : roll < 0.85 ? 'beetle' : 'pendulum';
+      } else {
+        archetype =
+          roll < 0.38
+            ? 'moth'
+            : roll < 0.62
+              ? 'beetle'
+              : roll < 0.82
+                ? 'pendulum'
+                : 'obelisk';
+      }
+    }
+
+    word = pickUniqueWord(state, pool, effectiveRng);
+    if (archetype === 'beetle' && word.length < 4) {
+      const longer = pool.filter((w) => w.length >= 4);
+      if (longer.length > 0) word = pickUniqueWord(state, longer, effectiveRng);
+    }
+    if (archetype === 'spark') {
+      const shortPool = pool.filter((w) => w.length <= 4);
+      word = pickUniqueWord(state, shortPool.length > 0 ? shortPool : pool, effectiveRng);
+    }
+
+    if (archetype === 'spark') {
+      x = effectiveRng() < 0.5 ? 60 : state.arenaWidth - 60;
+      y = 140 + effectiveRng() * 140;
+    }
+
+    if (endlessCfg) {
+      baseSpeed = endlessCfg.baseSpeed;
+    } else if (state.runType === 'daily' && state.dailySpec) {
+      baseSpeed = state.dailySpec.baseSpeed * (1 + state.waveIndex * 0.1);
     }
   }
-
-  let word = pickUniqueWord(state, pool, rng);
-  if (archetype === 'beetle' && word.length < 4) {
-    const longer = pool.filter((w) => w.length >= 4);
-    if (longer.length > 0) word = pickUniqueWord(state, longer, rng);
-  }
-  if (archetype === 'spark') {
-    const shortPool = pool.filter((w) => w.length <= 4);
-    word = pickUniqueWord(state, shortPool.length > 0 ? shortPool : pool, rng);
-  }
-
-  const margin = 120;
-  const x =
-    archetype === 'spark'
-      ? rng() < 0.5
-        ? 60
-        : state.arenaWidth - 60
-      : margin + rng() * (state.arenaWidth - margin * 2);
-  const y = archetype === 'spark' ? 140 + rng() * 140 : 48 + rng() * 24;
-
-  const waveSpeedFactor = 1 + state.waveIndex * 0.09;
-  const baseSpeed = act.baseSpeed * waveSpeedFactor;
 
   const speedMap: Record<EnemyArchetype, number> = {
     moth: baseSpeed * 1.05,
@@ -449,7 +565,12 @@ export function spawnWaveEnemy(
     typedCount: 0,
     x,
     y,
-    vx: archetype === 'spark' ? (x < state.bellX ? speedMap.spark : -speedMap.spark) : (dx / dist) * speedMap[archetype],
+    vx:
+      archetype === 'spark'
+        ? x < state.bellX
+          ? speedMap.spark
+          : -speedMap.spark
+        : (dx / dist) * speedMap[archetype],
     vy: archetype === 'spark' ? 8 : (dy / dist) * speedMap[archetype],
     baseX: x,
     speed: speedMap[archetype],
@@ -460,7 +581,7 @@ export function spawnWaveEnemy(
     hitFlash: 0,
     armor: archetype === 'beetle' ? 1 : 0,
     orbitAngle,
-    orbitDir: rng() < 0.5 ? 1 : -1,
+    orbitDir: effectiveRng() < 0.5 ? 1 : -1,
     orbitRadius: dist,
     deathTimer: 0,
     telegraphProgress: 0,
@@ -476,15 +597,27 @@ function spawnShardFrom(
   state: GameEngineState,
   originX: number,
   originY: number,
-  rng: () => number
+  rng?: () => number
 ) {
-  const glyphs = getSingleGlyphPoolForAct(state.layoutId, state.actIndex);
-  const word = pickUniqueWord(state, glyphs, rng);
+  const effectiveRng =
+    state.runType === 'daily' && state.dailyRng ? state.dailyRng : (rng ?? state.simRng);
+  const endlessCfg = state.runType === 'endless' ? getEndlessWaveConfig(state.waveIndex) : null;
+  const effectiveActIndex = endlessCfg
+    ? endlessCfg.effectiveActIndex
+    : state.runType === 'daily'
+      ? 3
+      : state.actIndex;
+  const glyphs = getSingleGlyphPoolForAct(state.layoutId, effectiveActIndex);
+  const word = pickUniqueWord(state, glyphs, effectiveRng);
   const dx = state.bellX - originX;
   const dy = state.bellY - originY;
   const dist = Math.hypot(dx, dy) || 1;
-  const act = getAct(state.actIndex);
-  const speed = act.baseSpeed * 1.38;
+  const baseSpeed = endlessCfg
+    ? endlessCfg.baseSpeed
+    : state.runType === 'daily' && state.dailySpec
+      ? state.dailySpec.baseSpeed
+      : getAct(state.actIndex).baseSpeed;
+  const speed = baseSpeed * 1.38;
 
   state.enemies.push({
     id: state.nextEntityId++,
@@ -514,18 +647,43 @@ function spawnShardFrom(
 
 export function spawnActBoss(
   state: GameEngineState,
-  rng: () => number = Math.random
+  rng?: () => number
 ): BossEntity {
-  const act = getAct(state.actIndex);
+  const effectiveRng =
+    state.runType === 'daily' && state.dailyRng ? state.dailyRng : (rng ?? state.simRng);
+  let name: string;
+  let title: string;
+  let phasesTotal: number;
+  let sequence: string;
+
+  if (state.runType === 'daily' && state.dailySpec) {
+    name = state.dailySpec.bossName;
+    title = state.dailySpec.bossTitle;
+    phasesTotal = state.dailySpec.bossPhases.length;
+    sequence = state.dailySpec.bossPhases[0] ?? generateBossSequence(state.layoutId, 3, 0, effectiveRng);
+  } else if (state.runType === 'endless') {
+    const waveCfg = getEndlessWaveConfig(state.waveIndex);
+    name = waveCfg.bossName;
+    title = waveCfg.bossTitle;
+    phasesTotal = waveCfg.bossPhases;
+    sequence = generateBossSequence(state.layoutId, waveCfg.effectiveActIndex, 0, effectiveRng);
+  } else {
+    const act = getAct(state.actIndex);
+    name = act.bossName;
+    title = act.bossTitle;
+    phasesTotal = act.bossPhases;
+    sequence = generateBossSequence(state.layoutId, state.actIndex, 0, effectiveRng);
+  }
+
   const boss: BossEntity = {
-    name: act.bossName,
-    title: act.bossTitle,
+    name,
+    title,
     x: state.bellX,
     y: -90,
     targetY: 165,
-    phasesTotal: act.bossPhases,
+    phasesTotal,
     phaseIndex: 0,
-    sequence: generateBossSequence(state.layoutId, state.actIndex, 0, rng),
+    sequence,
     typedCount: 0,
     state: 'entering',
     stateTimer: 1.15,
@@ -536,7 +694,7 @@ export function spawnActBoss(
     shakeOffset: 0,
   };
   state.boss = boss;
-  state.waveBannerText = `${act.bossName} · ${act.bossTitle}`;
+  state.waveBannerText = `${name} · ${title}`;
   state.waveBannerTimer = 2.6;
   state.events.push({ type: 'boss_spawn', x: boss.x, y: boss.targetY, isBoss: true });
   return boss;
@@ -560,21 +718,42 @@ function createFrozenSummary(
     bossHpRemainingPct = 100;
   }
 
+  let actRoman = act.roman;
+  let actTitle = act.title;
+  let totalWaves = act.wavesCount;
+  let waveReached = Math.min(state.waveIndex + 1, act.wavesCount);
+
+  if (state.runType === 'daily' && state.dailySpec) {
+    actRoman = state.dailySpec.seedCode;
+    actTitle = state.dailySpec.title;
+    totalWaves = state.dailySpec.wavesCount;
+    waveReached = Math.min(state.waveIndex + 1, totalWaves);
+  } else if (state.runType === 'endless') {
+    actRoman = '∞';
+    actTitle = 'Modo Infinito';
+    totalWaves = 0;
+    waveReached = state.waveIndex + 1;
+  }
+
   return {
+    runType: state.runType,
+    dailyDateKey: state.dailyDateKey,
+    dailySeedCode: state.dailySpec?.seedCode ?? null,
     outcome,
     actIndex: state.actIndex,
-    actRoman: act.roman,
-    actTitle: act.title,
+    actRoman,
+    actTitle,
     score: Math.round(state.score),
     bestScore: Math.round(bestScore),
     wpm: computeWpm(state),
     accuracy: computeAccuracy(state),
     maxCombo: state.maxCombo,
     enemiesDefeated: state.enemiesDefeatedTotal,
-    bossDefeated: outcome === 'victory',
+    bossDefeated: state.runType === 'endless' ? state.bossesDefeated > 0 : outcome === 'victory',
+    bossesDefeated: state.bossesDefeated,
     bossHpRemainingPct,
-    waveReached: Math.min(state.waveIndex + 1, act.wavesCount),
-    totalWaves: act.wavesCount,
+    waveReached,
+    totalWaves,
     elapsedSec: Math.round(state.elapsedPlayTime),
     weakestKeys: getWeakestKeys(state.keyMisses, 3),
   };
@@ -666,7 +845,9 @@ export function getSuggestedTarget(
 }
 
 export function triggerCarriageReturn(state: GameEngineState): boolean {
-  if (state.mode !== 'playing' || state.pendingOutcome !== 'none') return false;
+  if ((state.mode !== 'playing' && state.mode !== 'replay') || state.pendingOutcome !== 'none') {
+    return false;
+  }
   if (state.carriageCharge < 100) return false;
 
   state.carriageCharge = 0;
@@ -724,9 +905,9 @@ export function triggerCarriageReturn(state: GameEngineState): boolean {
 export function handleKeyInput(
   state: GameEngineState,
   char: string,
-  rng: () => number = Math.random
+  rng?: () => number
 ): { hit: boolean; completed: boolean } {
-  if (state.mode !== 'playing' || state.pendingOutcome !== 'none') {
+  if ((state.mode !== 'playing' && state.mode !== 'replay') || state.pendingOutcome !== 'none') {
     return { hit: false, completed: false };
   }
   if (!char || char.length !== 1) {
@@ -921,8 +1102,7 @@ export function handleKeyInput(
         });
 
         if (targetBoss.phaseIndex >= targetBoss.phasesTotal) {
-          targetBoss.state = 'defeated';
-          targetBoss.stateTimer = 0.9;
+          state.bossesDefeated++;
           // Clear any lingering shards
           for (const e of state.enemies) {
             if (e.state !== 'dying') {
@@ -930,25 +1110,69 @@ export function handleKeyInput(
               e.deathTimer = 0.3;
             }
           }
-          state.pendingOutcome = 'victory';
-          state.defeatDelayTimer = 0.75;
           state.events.push({
             type: 'boss_defeat',
             x: targetBoss.x,
             y: targetBoss.y,
             isBoss: true,
           });
-          pushCallout(state, targetBoss.x, targetBoss.y, 'AUTÔMATO SILENCIADO!', '#45B89A', 1.35);
+
+          if (state.runType === 'endless') {
+            // In Endless Mode, defeating a Sentinel Boss repairs +1 HP and escalates to the next wave!
+            state.score += 600 * state.multiplier;
+            state.boss = null;
+            if (state.hp < state.maxHp) {
+              state.hp++;
+              state.events.push({ type: 'heal', x: state.bellX, y: state.bellY });
+              pushCallout(state, targetBoss.x, targetBoss.y, 'SENTINELA SILENCIADA! +1 SINO', '#45B89A', 1.3);
+            } else {
+              pushCallout(state, targetBoss.x, targetBoss.y, 'SENTINELA SILENCIADA!', '#45B89A', 1.3);
+            }
+            state.waveIndex++;
+            const nextCfg = getEndlessWaveConfig(state.waveIndex);
+            state.actIndex = nextCfg.effectiveActIndex;
+            state.endlessTierLabel = nextCfg.tierLabel;
+            state.beatBpm = Math.min(138, 98 + state.waveIndex * 2.5);
+            state.enemiesSpawnedInWave = 0;
+            state.enemiesDefeatedInWave = 0;
+            state.anomalyTriggeredInWave = false;
+            state.spawnTimer = 1.6;
+            state.waveBannerText = `Onda ${nextCfg.waveNumber} · ${nextCfg.tierLabel}`;
+            state.waveBannerTimer = 2.4;
+            state.events.push({ type: 'wave_clear', x: state.bellX, y: state.bellY });
+          } else {
+            targetBoss.state = 'defeated';
+            targetBoss.stateTimer = 0.9;
+            state.pendingOutcome = 'victory';
+            state.defeatDelayTimer = 0.75;
+            pushCallout(state, targetBoss.x, targetBoss.y, 'AUTÔMATO SILENCIADO!', '#45B89A', 1.35);
+          }
         } else {
           targetBoss.state = 'phase_break';
           targetBoss.stateTimer = 0.85;
           targetBoss.typedCount = 0;
-          targetBoss.sequence = generateBossSequence(
-            state.layoutId,
-            state.actIndex,
-            targetBoss.phaseIndex,
-            rng
-          );
+          const nextEffectiveRng =
+            state.runType === 'daily' && state.dailyRng ? state.dailyRng : (rng ?? state.simRng);
+          if (state.runType === 'daily' && state.dailySpec) {
+            targetBoss.sequence =
+              state.dailySpec.bossPhases[targetBoss.phaseIndex] ??
+              generateBossSequence(state.layoutId, 3, targetBoss.phaseIndex, nextEffectiveRng);
+          } else if (state.runType === 'endless') {
+            const waveCfg = getEndlessWaveConfig(state.waveIndex);
+            targetBoss.sequence = generateBossSequence(
+              state.layoutId,
+              waveCfg.effectiveActIndex,
+              targetBoss.phaseIndex,
+              nextEffectiveRng
+            );
+          } else {
+            targetBoss.sequence = generateBossSequence(
+              state.layoutId,
+              state.actIndex,
+              targetBoss.phaseIndex,
+              nextEffectiveRng
+            );
+          }
           targetBoss.telegraphProgress = 0;
           targetBoss.attackCooldown = 3.8;
           state.events.push({
@@ -1046,7 +1270,7 @@ function registerMiss(state: GameEngineState, expectedChar: string) {
 export function stepSimulation(
   state: GameEngineState,
   rawDt: number,
-  rng: () => number = Math.random
+  rng?: () => number
 ): void {
   const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
@@ -1075,7 +1299,9 @@ export function stepSimulation(
     if (c.life <= 0) state.callouts.splice(i, 1);
   }
 
-  if (state.mode !== 'playing') return;
+  if (state.mode !== 'playing' && state.mode !== 'replay') return;
+
+  state.simTick++;
 
   // Pending Victory / Defeat beat delay
   if (state.pendingOutcome !== 'none') {
@@ -1085,14 +1311,18 @@ export function stepSimulation(
     if (state.defeatDelayTimer <= 0) {
       const outcome = state.pendingOutcome;
       state.outcome = outcome;
-      state.mode = 'gameover';
-      state.frozenSummary = createFrozenSummary(state, outcome);
-      state.bestScore = Math.max(state.bestScore, Math.round(state.score));
-      state.events.push({
-        type: outcome === 'victory' ? 'act_victory' : 'game_over',
-        x: state.bellX,
-        y: state.bellY,
-      });
+      if (state.mode === 'playing') {
+        state.mode = 'gameover';
+      }
+      if (!state.frozenSummary) {
+        state.frozenSummary = createFrozenSummary(state, outcome);
+        state.bestScore = Math.max(state.bestScore, Math.round(state.score));
+        state.events.push({
+          type: outcome === 'victory' ? 'act_victory' : 'game_over',
+          x: state.bellX,
+          y: state.bellY,
+        });
+      }
     }
     return;
   }
@@ -1109,31 +1339,53 @@ export function stepSimulation(
   state.waveBannerTimer = Math.max(0, state.waveBannerTimer - dt);
   state.anomalyTimer = Math.max(0, state.anomalyTimer - dt);
 
+  const effectiveRng =
+    state.runType === 'daily' && state.dailyRng ? state.dailyRng : (rng ?? state.simRng);
   const act = getAct(state.actIndex);
+  const endlessCfg = state.runType === 'endless' ? getEndlessWaveConfig(state.waveIndex) : null;
+
+  const waveEnemiesTotal =
+    state.runType === 'daily' && state.dailySpec
+      ? state.dailySpec.enemiesPerWave
+      : endlessCfg
+        ? endlessCfg.enemiesPerWave
+        : act.enemiesPerWave;
+
+  const maxSimultaneous =
+    state.runType === 'daily'
+      ? Math.min(5, 3 + state.waveIndex)
+      : endlessCfg
+        ? endlessCfg.maxSimultaneous
+        : Math.min(5, 2 + state.actIndex + state.waveIndex);
+
+  const waveSpawnPace =
+    state.runType === 'daily' && state.dailySpec
+      ? Math.max(0.95, state.dailySpec.spawnInterval - state.waveIndex * 0.16)
+      : endlessCfg
+        ? endlessCfg.spawnInterval
+        : Math.max(0.95, act.spawnInterval - state.waveIndex * 0.16);
 
   // Wave spawning logic (when no Boss is active)
   if (!state.boss) {
-    if (state.enemiesSpawnedInWave < act.enemiesPerWave) {
+    if (state.enemiesSpawnedInWave < waveEnemiesTotal) {
       state.spawnTimer -= dt;
       const livingRegular = state.enemies.filter(
         (e) => e.state !== 'dying' && e.archetype !== 'shard' && !e.isBonus
       ).length;
-      const maxSimultaneous = Math.min(5, 2 + state.actIndex + state.waveIndex);
 
       if (state.spawnTimer <= 0 && livingRegular < maxSimultaneous) {
-        spawnWaveEnemy(state, rng);
+        spawnWaveEnemy(state, effectiveRng);
         state.enemiesSpawnedInWave++;
-        const pace = Math.max(0.95, act.spawnInterval - state.waveIndex * 0.16);
-        state.spawnTimer = pace * (0.85 + rng() * 0.3);
+        state.spawnTimer = waveSpawnPace * (0.85 + effectiveRng() * 0.3);
 
         // Trigger unexpected Golden Spark anomaly mid-wave once per wave (from wave 0 halfway onward)
         if (
           !state.anomalyTriggeredInWave &&
-          state.enemiesSpawnedInWave === Math.ceil(act.enemiesPerWave * 0.55)
+          state.enemiesSpawnedInWave === Math.ceil(waveEnemiesTotal * 0.55)
         ) {
           state.anomalyTriggeredInWave = true;
           state.anomalyTimer = 4.5;
-          spawnWaveEnemy(state, rng, 'spark');
+          spawnWaveEnemy(state, effectiveRng, 'spark');
           state.events.push({ type: 'anomaly_start', x: state.bellX, y: 180 });
           pushCallout(state, state.bellX, 130, 'CENTELHA DOURADA!', '#45B89A', 1.1);
         }
@@ -1144,26 +1396,49 @@ export function stepSimulation(
         (e) => e.state !== 'dying' && !e.isBonus
       ).length;
       if (remaining === 0) {
-        if (state.waveIndex + 1 < act.wavesCount) {
-          state.waveIndex++;
-          state.enemiesSpawnedInWave = 0;
-          state.enemiesDefeatedInWave = 0;
-          state.anomalyTriggeredInWave = false;
-          state.spawnTimer = 1.4;
-          state.waveBannerText = `Onda ${state.waveIndex + 1} de ${act.wavesCount}`;
-          state.waveBannerTimer = 2.0;
-          state.events.push({ type: 'wave_clear', x: state.bellX, y: state.bellY });
+        if (state.runType === 'endless' && endlessCfg) {
+          if (endlessCfg.isBossAfterWave) {
+            spawnActBoss(state, effectiveRng);
+          } else {
+            state.waveIndex++;
+            const nextCfg = getEndlessWaveConfig(state.waveIndex);
+            state.actIndex = nextCfg.effectiveActIndex;
+            state.endlessTierLabel = nextCfg.tierLabel;
+            state.beatBpm = Math.min(138, 98 + state.waveIndex * 2.5);
+            state.enemiesSpawnedInWave = 0;
+            state.enemiesDefeatedInWave = 0;
+            state.anomalyTriggeredInWave = false;
+            state.spawnTimer = 1.35;
+            state.waveBannerText = `Onda ${nextCfg.waveNumber} · ${nextCfg.tierLabel}`;
+            state.waveBannerTimer = 2.1;
+            state.events.push({ type: 'wave_clear', x: state.bellX, y: state.bellY });
+          }
         } else {
-          spawnActBoss(state, rng);
+          const totalWaves =
+            state.runType === 'daily' && state.dailySpec
+              ? state.dailySpec.wavesCount
+              : act.wavesCount;
+          if (state.waveIndex + 1 < totalWaves) {
+            state.waveIndex++;
+            state.enemiesSpawnedInWave = 0;
+            state.enemiesDefeatedInWave = 0;
+            state.anomalyTriggeredInWave = false;
+            state.spawnTimer = 1.4;
+            state.waveBannerText = `Onda ${state.waveIndex + 1} de ${totalWaves}`;
+            state.waveBannerTimer = 2.0;
+            state.events.push({ type: 'wave_clear', x: state.bellX, y: state.bellY });
+          } else {
+            spawnActBoss(state, effectiveRng);
+          }
         }
       }
     }
   } else {
-    updateBoss(state, dt, rng);
+    updateBoss(state, dt, effectiveRng);
   }
 
   // Update enemies
-  updateEnemies(state, dt, rng);
+  updateEnemies(state, dt, effectiveRng);
 }
 
 function updateDyingEnemies(state: GameEngineState, dt: number) {

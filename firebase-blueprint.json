@@ -90,6 +90,185 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DailyLeaderboardEntry": {
+      "title": "DailyLeaderboardEntry",
+      "description": "Public personal-best record per authenticated player for a standardized UTC 24-hour Daily Challenge seed, containing zero PII.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the player who owns this record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "description": "Public display nickname shown on the daily leaderboard.",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9À-ÿ _.\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "UTC date key (YYYY-MM-DD) identifying the 24-hour standardized challenge.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "seedCode": {
+          "type": "string",
+          "description": "Deterministic 4-hex daily seed tag (e.g. #4F9A).",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^#[0-9A-F]{4}$"
+        },
+        "score": {
+          "type": "number",
+          "description": "Total integer score achieved in the daily run (0 to 10000000)."
+        },
+        "wpm": {
+          "type": "number",
+          "description": "Words per minute achieved in the daily run (0 to 350)."
+        },
+        "accuracy": {
+          "type": "number",
+          "description": "Keystroke accuracy percentage (0 to 100)."
+        },
+        "maxCombo": {
+          "type": "number",
+          "description": "Longest consecutive accurate keystroke streak (0 to 10000)."
+        },
+        "layoutId": {
+          "type": "string",
+          "description": "Physical keyboard layout used during the daily run.",
+          "enum": ["us-ansi", "pt-br-abnt2", "iso-uk", "us-dvorak"],
+          "minLength": 6,
+          "maxLength": 16
+        },
+        "outcome": {
+          "type": "string",
+          "description": "Daily challenge outcome.",
+          "enum": ["victory", "defeat"],
+          "minLength": 6,
+          "maxLength": 7
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Explicit public visibility flag always true."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the daily entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the daily entry was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "playerName",
+        "dateKey",
+        "seedCode",
+        "score",
+        "wpm",
+        "accuracy",
+        "maxCombo",
+        "layoutId",
+        "outcome",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EndlessLeaderboardEntry": {
+      "title": "EndlessLeaderboardEntry",
+      "description": "Public personal-best survival record per authenticated player in Endless Mode (Modo Infinito), containing zero PII.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the player who owns this record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "description": "Public display nickname shown on the endless leaderboard.",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9À-ÿ _.\\-]+$"
+        },
+        "waveReached": {
+          "type": "number",
+          "description": "Highest wave reached in the Endless run (1 to 500)."
+        },
+        "bossesDefeated": {
+          "type": "number",
+          "description": "Number of Sentinel Bosses defeated during the Endless run (0 to 100)."
+        },
+        "enemiesDefeated": {
+          "type": "number",
+          "description": "Total enemies defeated during the Endless run (0 to 50000)."
+        },
+        "score": {
+          "type": "number",
+          "description": "Total integer score achieved in the Endless run (0 to 50000000)."
+        },
+        "wpm": {
+          "type": "number",
+          "description": "Words per minute achieved in the Endless run (0 to 350)."
+        },
+        "accuracy": {
+          "type": "number",
+          "description": "Keystroke accuracy percentage (0 to 100)."
+        },
+        "maxCombo": {
+          "type": "number",
+          "description": "Longest consecutive accurate keystroke streak (0 to 25000)."
+        },
+        "layoutId": {
+          "type": "string",
+          "description": "Physical keyboard layout used during the Endless run.",
+          "enum": ["us-ansi", "pt-br-abnt2", "iso-uk", "us-dvorak"],
+          "minLength": 6,
+          "maxLength": 16
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Explicit public visibility flag always true."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the endless entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the endless entry was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "playerName",
+        "waveReached",
+        "bossesDefeated",
+        "enemiesDefeated",
+        "score",
+        "wpm",
+        "accuracy",
+        "maxCombo",
+        "layoutId",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -97,7 +276,19 @@
       "schema": {
         "$ref": "#/entities/LeaderboardEntry"
       },
-      "description": "Global public leaderboard entries keyed deterministically as {userId}_act_{actIndex}. Zero PII stored."
+      "description": "Global public campaign leaderboard entries keyed deterministically as {userId}_act_{actIndex}. Zero PII stored."
+    },
+    "/dailyLeaderboardEntries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/DailyLeaderboardEntry"
+      },
+      "description": "Global public 24-hour Daily Challenge leaderboard entries keyed deterministically as {userId}_daily_{dateKey}. Zero PII stored."
+    },
+    "/endlessLeaderboardEntries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/EndlessLeaderboardEntry"
+      },
+      "description": "Global public Endless Mode leaderboard entries keyed deterministically as {userId}_endless. Zero PII stored."
     }
   }
 }

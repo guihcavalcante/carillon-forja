@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
+import { Bookmark, BookmarkCheck, Play } from 'lucide-react';
 import { FrozenRunSummary } from '../game/engine';
 import {
   KEYBOARD_LAYOUTS,
@@ -19,11 +20,16 @@ import {
   parseFirebaseError,
   ParsedFirebaseError,
 } from '../firebase/errorHandling';
+import { RunType } from '../game/modes';
+import { MatchReplayTape, ReplaySpeed } from '../game/replay';
 
 interface StatusModalProps {
   mode: 'paused' | 'gameover';
+  runType: RunType;
   layoutId: LayoutId;
   summary: FrozenRunSummary | null;
+  lastRunTape: MatchReplayTape | null;
+  isLastRunSaved: boolean;
   currentActIndex: number;
   user: User | null;
   authLoading: boolean;
@@ -34,13 +40,19 @@ interface StatusModalProps {
   onSelectLayout: (layout: LayoutId) => void;
   onReturnToTitle: () => void;
   onPublishScore: (playerName: string) => Promise<PublishResult>;
-  onOpenLeaderboard: (actFilter?: number | 'all') => void;
+  onOpenLeaderboard: (mode?: RunType, actFilter?: number | 'all') => void;
+  onWatchReplay: (tape: MatchReplayTape, speed?: ReplaySpeed) => void;
+  onSaveReplay: (tape: MatchReplayTape) => void;
+  onOpenSavedReplays: () => void;
 }
 
 export const StatusModal: React.FC<StatusModalProps> = ({
   mode,
+  runType,
   layoutId,
   summary,
+  lastRunTape,
+  isLastRunSaved,
   currentActIndex,
   user,
   authLoading,
@@ -52,6 +64,9 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   onReturnToTitle,
   onPublishScore,
   onOpenLeaderboard,
+  onWatchReplay,
+  onSaveReplay,
+  onOpenSavedReplays,
 }) => {
   const [nickname, setNickname] = useState<string>(
     savedNickname || sanitizePlayerName(user?.displayName || '')
@@ -76,6 +91,18 @@ export const StatusModal: React.FC<StatusModalProps> = ({
 
   if (mode === 'paused') {
     const act = ACTS[currentActIndex] ?? ACTS[0];
+    const pauseEyebrow =
+      runType === 'daily'
+        ? 'Desafio Diário · Sequência de 24h'
+        : runType === 'endless'
+          ? 'Modo Infinito · Sobrevivência'
+          : `Ato ${act.roman} · ${act.subtitle}`;
+    const restartLabel =
+      runType === 'daily'
+        ? 'Reiniciar Desafio'
+        : runType === 'endless'
+          ? 'Reiniciar Infinito'
+          : 'Reiniciar Ato';
     return (
       <div
         className="fixed inset-0 z-30 flex items-center justify-center bg-[#0B0D12]/80 p-6"
@@ -86,7 +113,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         <div className="w-full max-w-md rounded-xl bg-[#161922] border border-[#B8925A]/40 p-7 flex flex-col gap-6 shadow-[0_24px_64px_rgba(0,0,0,0.7)]">
           <div className="border-b border-[#B8925A]/20 pb-3">
             <div className="text-xs text-[#D4A855] font-mono">
-              Ato {act.roman} · {act.subtitle}
+              {pauseEyebrow}
             </div>
             <h2
               id="pause-title"
@@ -134,7 +161,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 onClick={onRestart}
                 className="py-2.5 rounded-lg bg-[#202532] hover:bg-[#2B3142] border border-[#B8925A]/25 text-[#F2ECE0] font-semibold text-sm cursor-pointer whitespace-nowrap"
               >
-                Reiniciar Ato
+                {restartLabel}
               </button>
               <button
                 type="button"
@@ -152,9 +179,17 @@ export const StatusModal: React.FC<StatusModalProps> = ({
 
   if (!summary) return null;
 
+  const isDaily = summary.runType === 'daily';
+  const isEndless = summary.runType === 'endless';
   const isVictory = summary.outcome === 'victory';
-  const hasNextAct = summary.actIndex + 1 < ACTS.length;
+  const hasNextAct = summary.runType === 'campaign' && summary.actIndex + 1 < ACTS.length;
   const canSubmit = summary.score > 0;
+
+  const rankingLabel = isDaily
+    ? 'Ranking do Desafio Diário'
+    : isEndless
+      ? 'Ranking do Modo Infinito'
+      : 'Ranking Global';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -195,43 +230,88 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           <div className="flex items-center justify-between text-xs">
             <span
               className={`font-mono font-bold ${
-                isVictory ? 'text-[#45B89A]' : 'text-[#E05344]'
+                isEndless
+                  ? 'text-[#F2CF83]'
+                  : isVictory
+                    ? 'text-[#45B89A]'
+                    : 'text-[#E05344]'
               }`}
             >
-              {isVictory ? 'ATO CONCLUÍDO' : 'SINO ESTILHAÇADO'}
+              {isEndless
+                ? 'FIM DA FORJA INFINITA'
+                : isDaily
+                  ? isVictory
+                    ? 'DESAFIO DIÁRIO CONCLUÍDO'
+                    : 'DESAFIO DIÁRIO INTERROMPIDO'
+                  : isVictory
+                    ? 'ATO CONCLUÍDO'
+                    : 'SINO ESTILHAÇADO'}
             </span>
-            <span className="text-[#ABA395]">
-              Ato {summary.actRoman} · {summary.actTitle}
+            <span className="text-[#ABA395] font-mono">
+              {isDaily
+                ? `${summary.dailyDateKey ?? ''} · ${summary.dailySeedCode ?? ''}`
+                : isEndless
+                  ? `Onda ${summary.waveReached} · ${summary.bossesDefeated} Sentinela${summary.bossesDefeated === 1 ? '' : 's'}`
+                  : `Ato ${summary.actRoman} · ${summary.actTitle}`}
             </span>
           </div>
           <h2
             id="summary-title"
             className="font-display text-3xl font-bold text-[#F2ECE0] mt-1"
           >
-            {isVictory ? 'Ressonância Completa' : 'O Silêncio Avançou'}
+            {isEndless
+              ? `Onda ${summary.waveReached} Alcançada`
+              : isVictory
+                ? 'Ressonância Completa'
+                : 'O Silêncio Avançou'}
           </h2>
         </div>
 
         {/* 3 Primary Mastery / Progress Stat Tiles */}
         <div className="grid grid-cols-3 gap-3">
-          <div className="p-3.5 rounded-lg bg-[#111318] border border-[#B8925A]/20">
-            <div className="text-[11px] text-[#ABA395]">Velocidade</div>
-            <div className="font-mono text-2xl font-bold text-[#F2ECE0] tabular-nums mt-0.5">
-              {summary.wpm} <span className="text-xs font-normal text-[#968E80]">PPM</span>
-            </div>
-          </div>
-          <div className="p-3.5 rounded-lg bg-[#111318] border border-[#B8925A]/20">
-            <div className="text-[11px] text-[#ABA395]">Precisão</div>
-            <div className="font-mono text-2xl font-bold text-[#45B89A] tabular-nums mt-0.5">
-              {summary.accuracy}%
-            </div>
-          </div>
-          <div className="p-3.5 rounded-lg bg-[#111318] border border-[#B8925A]/20">
-            <div className="text-[11px] text-[#ABA395]">Maior Combo</div>
-            <div className="font-mono text-2xl font-bold text-[#F2CF83] tabular-nums mt-0.5">
-              {summary.maxCombo}
-            </div>
-          </div>
+          {isEndless ? (
+            <>
+              <div className="p-3.5 rounded-lg bg-[#111318] border border-[#B8925A]/20">
+                <div className="text-[11px] text-[#ABA395]">Onda Alcançada</div>
+                <div className="font-mono text-2xl font-bold text-[#F2CF83] tabular-nums mt-0.5">
+                  {summary.waveReached}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-lg bg-[#111318] border border-[#B8925A]/20">
+                <div className="text-[11px] text-[#ABA395]">Velocidade</div>
+                <div className="font-mono text-2xl font-bold text-[#F2ECE0] tabular-nums mt-0.5">
+                  {summary.wpm} <span className="text-xs font-normal text-[#968E80]">PPM</span>
+                </div>
+              </div>
+              <div className="p-3.5 rounded-lg bg-[#111318] border border-[#B8925A]/20">
+                <div className="text-[11px] text-[#ABA395]">Precisão</div>
+                <div className="font-mono text-2xl font-bold text-[#45B89A] tabular-nums mt-0.5">
+                  {summary.accuracy}%
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="p-3.5 rounded-lg bg-[#111318] border border-[#B8925A]/20">
+                <div className="text-[11px] text-[#ABA395]">Velocidade</div>
+                <div className="font-mono text-2xl font-bold text-[#F2ECE0] tabular-nums mt-0.5">
+                  {summary.wpm} <span className="text-xs font-normal text-[#968E80]">PPM</span>
+                </div>
+              </div>
+              <div className="p-3.5 rounded-lg bg-[#111318] border border-[#B8925A]/20">
+                <div className="text-[11px] text-[#ABA395]">Precisão</div>
+                <div className="font-mono text-2xl font-bold text-[#45B89A] tabular-nums mt-0.5">
+                  {summary.accuracy}%
+                </div>
+              </div>
+              <div className="p-3.5 rounded-lg bg-[#111318] border border-[#B8925A]/20">
+                <div className="text-[11px] text-[#ABA395]">Maior Combo</div>
+                <div className="font-mono text-2xl font-bold text-[#F2CF83] tabular-nums mt-0.5">
+                  {summary.maxCombo}
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Secondary Score / Goal Row */}
@@ -241,28 +321,46 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             <strong className="font-mono text-[#F2ECE0] tabular-nums">
               {summary.score.toLocaleString('pt-BR')}
             </strong>{' '}
-            · Recorde:{' '}
-            <strong className="font-mono text-[#F2CF83] tabular-nums">
-              {summary.bestScore.toLocaleString('pt-BR')}
-            </strong>
+            {isEndless ? (
+              <>
+                · Combo:{' '}
+                <strong className="font-mono text-[#F2CF83] tabular-nums">
+                  {summary.maxCombo}
+                </strong>
+              </>
+            ) : (
+              <>
+                · Recorde:{' '}
+                <strong className="font-mono text-[#F2CF83] tabular-nums">
+                  {summary.bestScore.toLocaleString('pt-BR')}
+                </strong>
+              </>
+            )}
           </span>
           <span className="font-mono tabular-nums">
-            {isVictory
+            {isEndless
               ? `${summary.elapsedSec}s · ${summary.enemiesDefeated} alvos`
-              : `Onda ${summary.waveReached}/${summary.totalWaves}`}
+              : isVictory
+                ? `${summary.elapsedSec}s · ${summary.enemiesDefeated} alvos`
+                : `Onda ${summary.waveReached}/${summary.totalWaves}`}
           </span>
         </div>
 
         {/* Global Leaderboard Submission Section */}
         <div className="border-t border-[#B8925A]/20 pt-4 flex flex-col gap-2.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[#F2ECE0]">Ranking Global</span>
+            <span className="font-semibold text-[#F2ECE0]">{rankingLabel}</span>
             <button
               type="button"
-              onClick={() => onOpenLeaderboard(summary.actIndex)}
+              onClick={() =>
+                onOpenLeaderboard(
+                  summary.runType,
+                  summary.runType === 'campaign' ? summary.actIndex : 'all'
+                )
+              }
               className="text-[#D4A855] hover:text-[#F2CF83] font-semibold cursor-pointer"
             >
-              Ver Ranking Global
+              Ver Ranking
             </button>
           </div>
 
@@ -274,8 +372,16 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             <div className="flex items-center justify-between gap-3 py-2 px-3 rounded-lg bg-[#111318] border border-[#45B89A]/40 text-xs">
               <span className="text-[#45B89A] font-medium">
                 {publishResult.status === 'kept_higher_existing'
-                  ? `Seu recorde superior no Ato ${summary.actRoman} (${publishResult.savedWpm} PPM · ${publishResult.savedAccuracy}%) foi mantido.`
-                  : `Marca publicada no Ato ${summary.actRoman} · ${publishResult.savedWpm} PPM · ${publishResult.savedAccuracy}%`}
+                  ? isDaily
+                    ? `Sua marca superior no Desafio de ${summary.dailyDateKey} (${publishResult.savedWpm} PPM · ${publishResult.savedAccuracy}%) foi mantida.`
+                    : isEndless
+                      ? `Seu recorde superior no Modo Infinito (${publishResult.savedScore.toLocaleString('pt-BR')} pts · ${publishResult.savedWpm} PPM) foi mantido.`
+                      : `Seu recorde superior no Ato ${summary.actRoman} (${publishResult.savedWpm} PPM · ${publishResult.savedAccuracy}%) foi mantido.`
+                  : isDaily
+                    ? `Marca publicada no Desafio Diário (${summary.dailyDateKey}) · ${publishResult.savedWpm} PPM · ${publishResult.savedAccuracy}%`
+                    : isEndless
+                      ? `Marca publicada no Modo Infinito · Onda ${summary.waveReached} · ${publishResult.savedScore.toLocaleString('pt-BR')} pts`
+                      : `Marca publicada no Ato ${summary.actRoman} · ${publishResult.savedWpm} PPM · ${publishResult.savedAccuracy}%`}
               </span>
             </div>
           ) : (
@@ -367,6 +473,71 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {/* Match Replay & Save Section */}
+        {lastRunTape && (
+          <div className="border-t border-[#B8925A]/20 pt-3.5 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className="font-semibold text-[#F2ECE0]">
+                Replay da Partida
+              </span>
+              <span className="font-mono text-[11px] text-[#ABA395] tabular-nums">
+                {lastRunTape.diagnostics.bottlenecks.length === 0
+                  ? 'Ritmo limpo · sem gargalos'
+                  : `${lastRunTape.diagnostics.bottlenecks.length} ${lastRunTape.diagnostics.bottlenecks.length === 1 ? 'gargalo detectado' : 'gargalos detectados'}`}
+                {lastRunTape.diagnostics.avgIntervalMs > 0
+                  ? ` · ${lastRunTape.diagnostics.avgIntervalMs}ms/tecla`
+                  : ''}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onWatchReplay(lastRunTape, 0.5)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-[#232A3A] hover:bg-[#2E374B] border border-[#D4A855]/50 text-[#F2CF83] font-semibold text-xs cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Assistir Replay (0.5×)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isLastRunSaved) onSaveReplay(lastRunTape);
+                }}
+                disabled={isLastRunSaved}
+                className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border font-semibold text-xs whitespace-nowrap transition-colors ${
+                  isLastRunSaved
+                    ? 'bg-[#152420] border-[#45B89A]/50 text-[#45B89A] cursor-default'
+                    : 'bg-[#1D2230] hover:bg-[#272E40] border-[#B8925A]/35 text-[#F2ECE0] cursor-pointer'
+                }`}
+              >
+                {isLastRunSaved ? (
+                  <>
+                    <BookmarkCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Partida Salva</span>
+                  </>
+                ) : (
+                  <>
+                    <Bookmark className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Salvar Partida</span>
+                  </>
+                )}
+              </button>
+
+              {isLastRunSaved && (
+                <button
+                  type="button"
+                  onClick={onOpenSavedReplays}
+                  className="px-3 py-2.5 rounded-lg bg-[#1A1E29] hover:bg-[#252B3B] border border-[#31384A] text-[#D4A855] font-semibold text-xs cursor-pointer whitespace-nowrap"
+                >
+                  Ver Salvas
+                </button>
+              )}
             </div>
           </div>
         )}

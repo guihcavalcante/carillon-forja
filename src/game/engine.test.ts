@@ -14,6 +14,8 @@ import {
   handleKeyInput,
   spawnActBoss,
   spawnWaveEnemy,
+  startDailyRun,
+  startEndlessRun,
   stepSimulation,
   triggerCarriageReturn,
 } from './engine';
@@ -194,3 +196,166 @@ test('Game survives first 3 seconds idle and reaches natural defeat if player ne
   assert.equal(state.outcome, 'defeat');
   assert.ok(state.frozenSummary);
 });
+
+test('Daily Challenge spawns exact deterministic enemy sequence and boss phases for the same UTC date', () => {
+  const runA = startDailyRun('us-ansi', '2026-12-06', 0);
+  const runB = startDailyRun('us-ansi', '2026-12-06', 0);
+
+  assert.equal(runA.runType, 'daily');
+  assert.equal(runA.dailyDateKey, '2026-12-06');
+
+  const spawnedA: string[] = [];
+  const spawnedB: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    const eA = spawnWaveEnemy(runA);
+    runA.enemiesSpawnedInWave++;
+    const eB = spawnWaveEnemy(runB);
+    runB.enemiesSpawnedInWave++;
+    spawnedA.push(`${eA.archetype}:${eA.word}:${Math.round(eA.x)}`);
+    spawnedB.push(`${eB.archetype}:${eB.word}:${Math.round(eB.x)}`);
+  }
+
+  assert.deepEqual(spawnedA, spawnedB);
+
+  const bossA = spawnActBoss(runA);
+  const bossB = spawnActBoss(runB);
+  assert.equal(bossA.name, bossB.name);
+  assert.equal(bossA.sequence, bossB.sequence);
+  assert.equal(bossA.phasesTotal, 3);
+});
+
+test('Endless Mode Sentinel Boss defeat heals +1 HP and escalates to the next wave instead of ending run', () => {
+  const state = startEndlessRun('us-ansi', 0);
+  state.waveIndex = 4; // Wave 5 triggers Sentinel Boss
+  state.hp = 3;
+
+  const boss = spawnActBoss(state, () => 0.25);
+  boss.phasesTotal = 1;
+  boss.state = 'active';
+  boss.sequence = 'ab';
+
+  handleKeyInput(state, 'a', () => 0.25);
+  const fin = handleKeyInput(state, 'b', () => 0.25);
+  assert.equal(fin.hit, true);
+  assert.equal(fin.completed, true);
+
+  // Endless run continues! Boss cleared, HP repaired +1, wave advanced to 6 (index 5)
+  assert.equal(state.mode, 'playing');
+  assert.equal(state.pendingOutcome, 'none');
+  assert.equal(state.boss, null);
+  assert.equal(state.bossesDefeated, 1);
+  assert.equal(state.hp, 4);
+  assert.equal(state.waveIndex, 5);
+  assert.ok(state.waveBannerText.includes('Onda 6'));
+});
+
+test('Seeded match replay reproduces exact score, HP, misses, and mid-run seek state', async () => {
+  const {
+    REPLAY_FIXED_DT,
+    applyReplayEvent,
+    buildMatchReplayTape,
+    seekReplayState,
+  } = await import('./replay');
+
+  const live = createInitialState('us-ansi', 0, 0, 'playing', 'seed_replay_check_42');
+  const recorded: import('./replay').ReplayInputEvent[] = [];
+  let lastKeyMs = 0;
+
+  // Simulate 360 fixed ticks (6 seconds), typing hits on spawned enemies + 1 deliberate miss
+  let didMiss = false;
+  let midSnapshot: { score: number; enemiesDefeated: number; simTick: number } | null = null;
+
+  for (let i = 0; i < 360; i++) {
+    const tick = live.simTick;
+    if (live.enemies.length > 0 && tick % 8 === 0) {
+      const target = live.enemies.find((e) => e.state !== 'dying' && e.typedCount < e.word.length);
+      if (target) {
+        const expected = target.word[target.typedCount];
+        const charToType = !didMiss && tick >= 64 ? 'z' : expected;
+        if (charToType === 'z') didMiss = true;
+        const res = handleKeyInput(live, charToType);
+        const nowMs = Math.round(tick * REPLAY_FIXED_DT * 1000);
+        recorded.push({
+          tick,
+          t: tick * REPLAY_FIXED_DT,
+          kind: 'key',
+          char: charToType,
+          code: `Key${charToType.toUpperCase()}`,
+          hit: res.hit,
+          expected,
+          deltaMs: recorded.length === 0 ? 0 : nowMs - lastKeyMs,
+        });
+        lastKeyMs = nowMs;
+      }
+    }
+    stepSimulation(live, REPLAY_FIXED_DT);
+    live.events.length = 0;
+    if (live.simTick === 220) {
+      midSnapshot = {
+        score: Math.round(live.score),
+        enemiesDefeated: live.enemiesDefeatedTotal,
+        simTick: live.simTick,
+      };
+    }
+  }
+
+  assert.ok(recorded.length >= 5, `Should have recorded keystrokes during live simulation (got ${recorded.length})`);
+  assert.ok(midSnapshot);
+
+  const tape = buildMatchReplayTape({
+    seed: live.runSeed,
+    runType: live.runType,
+    actIndex: live.actIndex,
+    dailyDateKey: live.dailyDateKey,
+    layoutId: live.layoutId,
+    totalTicks: live.simTick,
+    events: recorded,
+    summary: {
+      runType: 'campaign',
+      dailyDateKey: null,
+      dailySeedCode: null,
+      outcome: 'defeat',
+      actIndex: 0,
+      actRoman: 'I',
+      actTitle: 'Raízes de Bronze',
+      score: Math.round(live.score),
+      bestScore: Math.round(live.score),
+      wpm: 50,
+      accuracy: 90,
+      maxCombo: live.maxCombo,
+      enemiesDefeated: live.enemiesDefeatedTotal,
+      bossDefeated: false,
+      bossesDefeated: 0,
+      bossHpRemainingPct: 100,
+      waveReached: 1,
+      totalWaves: 2,
+      elapsedSec: 3,
+      weakestKeys: [],
+    },
+  });
+
+  // 1. Mid-run seek must land on the exact score and enemy count at tick 220
+  const seekMid = seekReplayState(tape, 220);
+  assert.equal(seekMid.state.simTick, 220);
+  assert.equal(Math.round(seekMid.state.score), midSnapshot.score);
+  assert.equal(seekMid.state.enemiesDefeatedTotal, midSnapshot.enemiesDefeated);
+
+  // 2. Continuing playback from seekMid to end must match full live run exactly
+  let cursor = seekMid.eventCursor;
+  const st = seekMid.state;
+  while (st.simTick < tape.totalTicks) {
+    while (cursor < tape.events.length && tape.events[cursor].tick <= st.simTick) {
+      applyReplayEvent(st, tape.events[cursor]);
+      cursor++;
+    }
+    stepSimulation(st, REPLAY_FIXED_DT);
+    st.events.length = 0;
+  }
+
+  assert.equal(Math.round(st.score), Math.round(live.score));
+  assert.equal(st.hp, live.hp);
+  assert.equal(st.maxCombo, live.maxCombo);
+  assert.equal(st.enemiesDefeatedTotal, live.enemiesDefeatedTotal);
+  assert.deepEqual(st.keyMisses, live.keyMisses);
+});
+
