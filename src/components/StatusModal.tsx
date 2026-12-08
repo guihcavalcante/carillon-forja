@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
-import { Bookmark, BookmarkCheck, Play } from 'lucide-react';
+import { Bookmark, BookmarkCheck, Keyboard, Play } from 'lucide-react';
 import { FrozenRunSummary } from '../game/engine';
 import {
   KEYBOARD_LAYOUTS,
@@ -44,6 +44,7 @@ interface StatusModalProps {
   onWatchReplay: (tape: MatchReplayTape, speed?: ReplaySpeed) => void;
   onSaveReplay: (tape: MatchReplayTape) => void;
   onOpenSavedReplays: () => void;
+  onOpenCheatSheet: () => void;
 }
 
 export const StatusModal: React.FC<StatusModalProps> = ({
@@ -67,6 +68,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   onWatchReplay,
   onSaveReplay,
   onOpenSavedReplays,
+  onOpenCheatSheet,
 }) => {
   const [nickname, setNickname] = useState<string>(
     savedNickname || sanitizePlayerName(user?.displayName || '')
@@ -124,7 +126,17 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           </div>
 
           <div className="flex flex-col gap-2">
-            <span className="text-xs text-[#ABA395]">Trocar layout do teclado físico</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-[#ABA395]">Trocar layout do teclado físico</span>
+              <button
+                type="button"
+                onClick={onOpenCheatSheet}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#D4A855] hover:text-[#F2CF83] cursor-pointer whitespace-nowrap"
+              >
+                <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Mapa de Teclas</span>
+              </button>
+            </div>
             <div className="grid grid-cols-4 gap-1.5 p-1 rounded-lg bg-[#111318] border border-[#B8925A]/20">
               {LAYOUT_ORDER.map((id) => {
                 const lay = KEYBOARD_LAYOUTS[id];

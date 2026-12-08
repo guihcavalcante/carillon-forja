@@ -59,6 +59,7 @@ import { AudioArchiveModal } from './components/AudioArchiveModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ReplayOverlay } from './components/ReplayOverlay';
 import { SavedReplaysModal } from './components/SavedReplaysModal';
+import { KeyboardCheatSheetModal } from './components/KeyboardCheatSheetModal';
 
 const STORAGE_KEY = 'carillon_save_v1';
 const SETTINGS_STORAGE_KEY = 'carillon_settings_v1';
@@ -247,6 +248,7 @@ export default function App() {
   const [settings, setSettings] = useState<UserSettings>(() => loadUserSettings());
   const [audioArchiveOpen, setAudioArchiveOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [cheatSheetOpen, setCheatSheetOpen] = useState<boolean>(false);
   const pausedByModalRef = useRef<boolean>(false);
 
   // Match Replay & Saved Replays Archive state
@@ -319,8 +321,18 @@ export default function App() {
 
   useEffect(() => {
     anyOverlayOpenRef.current =
-      leaderboardOpen || audioArchiveOpen || settingsOpen || savedReplaysOpen;
-  }, [leaderboardOpen, audioArchiveOpen, settingsOpen, savedReplaysOpen]);
+      leaderboardOpen ||
+      audioArchiveOpen ||
+      settingsOpen ||
+      savedReplaysOpen ||
+      cheatSheetOpen;
+  }, [
+    leaderboardOpen,
+    audioArchiveOpen,
+    settingsOpen,
+    savedReplaysOpen,
+    cheatSheetOpen,
+  ]);
 
   useEffect(() => {
     replayPlayingRef.current = replayPlaying;
@@ -1407,6 +1419,7 @@ export default function App() {
           onOpenSavedReplays={() => setSavedReplaysOpen(true)}
           onOpenAudioArchive={() => setAudioArchiveOpen(true)}
           onOpenSettings={handleOpenSettings}
+          onOpenCheatSheet={() => setCheatSheetOpen(true)}
         />
       )}
 
@@ -1465,7 +1478,8 @@ export default function App() {
       {(mode === 'paused' || mode === 'gameover') &&
         !settingsOpen &&
         !audioArchiveOpen &&
-        !savedReplaysOpen && (
+        !savedReplaysOpen &&
+        !cheatSheetOpen && (
           <StatusModal
             mode={mode}
             runType={stateRef.current.runType}
@@ -1487,6 +1501,7 @@ export default function App() {
             onWatchReplay={(tape, speed = 0.5) => startReplayPlayback(tape, speed, 'summary')}
             onSaveReplay={handleSaveReplay}
             onOpenSavedReplays={() => setSavedReplaysOpen(true)}
+            onOpenCheatSheet={() => setCheatSheetOpen(true)}
           />
         )}
 
@@ -1539,6 +1554,24 @@ export default function App() {
         onOpenAudioArchive={() => {
           setSettingsOpen(false);
           setAudioArchiveOpen(true);
+        }}
+        onOpenCheatSheet={() => {
+          setSettingsOpen(false);
+          setCheatSheetOpen(true);
+        }}
+      />
+
+      {/* Interactive Keyboard Layout Cheat-Sheet Modal */}
+      <KeyboardCheatSheetModal
+        open={cheatSheetOpen}
+        layoutId={layoutId}
+        onSelectLayout={handleSelectLayout}
+        onClose={() => {
+          setCheatSheetOpen(false);
+          if (pausedByModalRef.current && stateRef.current.mode === 'paused') {
+            pausedByModalRef.current = false;
+            handleResume();
+          }
         }}
       />
 

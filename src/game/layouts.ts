@@ -527,3 +527,176 @@ export function isWordCompatibleWithLayout(
   }
   return word.length > 0;
 }
+
+export const ROW_LABELS_PT: Record<0 | 1 | 2 | 3 | 4, string> = {
+  0: 'Fileira Numérica',
+  1: 'Fileira Superior',
+  2: 'Fileira Base (Home Row)',
+  3: 'Fileira Inferior',
+  4: 'Barra de Espaço',
+};
+
+export const FINGER_ORDER: FingerId[] = [
+  'L_PINKY',
+  'L_RING',
+  'L_MIDDLE',
+  'L_INDEX',
+  'THUMB',
+  'R_INDEX',
+  'R_MIDDLE',
+  'R_RING',
+  'R_PINKY',
+];
+
+export function getKeyByCode(layoutId: LayoutId, code: string): KeyDef | null {
+  const layout = KEYBOARD_LAYOUTS[layoutId];
+  for (const row of layout.rows) {
+    for (const keyDef of row) {
+      if (keyDef.code === code) return keyDef;
+    }
+  }
+  return null;
+}
+
+export interface OppositeShiftInfo {
+  shiftCode: 'ShiftLeft' | 'ShiftRight';
+  shiftLabel: string;
+  shiftFinger: FingerMeta;
+}
+
+export function getOppositeShiftInfo(keyDef: KeyDef): OppositeShiftInfo | null {
+  if (keyDef.isModifier || keyDef.hand === 'both') return null;
+  if (keyDef.hand === 'left') {
+    return {
+      shiftCode: 'ShiftRight',
+      shiftLabel: 'Shift Dir.',
+      shiftFinger: FINGER_META.R_PINKY,
+    };
+  }
+  return {
+    shiftCode: 'ShiftLeft',
+    shiftLabel: 'Shift Esq.',
+    shiftFinger: FINGER_META.L_PINKY,
+  };
+}
+
+export interface DistinctiveKeyHighlight {
+  code: string;
+  display: string;
+  shifted?: string;
+  finger: FingerMeta;
+  note: string;
+}
+
+export interface LayoutCheatSheetSummary {
+  layoutId: LayoutId;
+  homingLabels: string[];
+  homeRowKeys: string[];
+  distinctiveKeys: DistinctiveKeyHighlight[];
+  fingerKeyCounts: Record<FingerId, number>;
+  fingerHomeKeys: Record<FingerId, string>;
+}
+
+const DISTINCTIVE_KEY_SPECS: Record<
+  LayoutId,
+  Array<{ code: string; note: string }>
+> = {
+  'us-ansi': [
+    { code: 'Backslash', note: 'Barra invertida acima do Enter horizontal' },
+    { code: 'Semicolon', note: 'Ponto e vírgula / dois-pontos na base' },
+    { code: 'Quote', note: 'Apóstrofo e aspas ao lado do Enter' },
+    { code: 'Slash', note: 'Barra e interrogação ao lado do Shift Dir.' },
+  ],
+  'pt-br-abnt2': [
+    { code: 'Semicolon', note: 'Tecla Ç dedicada na fileira base' },
+    { code: 'BracketLeft', note: 'Acento agudo / crase na fileira superior' },
+    { code: 'IntlBackslash', note: 'Barra invertida junto ao Shift Esq.' },
+    { code: 'IntlRo', note: 'Barra / interrogação dedicada à direita' },
+  ],
+  'iso-uk': [
+    { code: 'Digit3', note: 'Símbolo da libra (£) com Shift + 3' },
+    { code: 'Quote', note: 'Arroba (@) no apóstrofo, diferente do US' },
+    { code: 'Backslash', note: 'Cerquilha (#) e til (~) junto ao Enter em L' },
+    { code: 'IntlBackslash', note: 'Barra invertida ao lado do Shift Esq.' },
+  ],
+  'us-dvorak': [
+    { code: 'KeyA', note: 'Vogais A O E U I reunidas na mão esquerda' },
+    { code: 'KeyH', note: 'Consoantes D H T N S na mão direita' },
+    { code: 'KeyQ', note: 'Aspas, vírgula e ponto na fileira superior' },
+    { code: 'BracketLeft', note: 'Barra / interrogação no canto superior dir.' },
+  ],
+};
+
+export function getLayoutCheatSheetSummary(
+  layoutId: LayoutId
+): LayoutCheatSheetSummary {
+  const layout = KEYBOARD_LAYOUTS[layoutId];
+  const homingLabels: string[] = [];
+  const homeRowKeys: string[] = [];
+  const fingerKeyCounts: Record<FingerId, number> = {
+    L_PINKY: 0,
+    L_RING: 0,
+    L_MIDDLE: 0,
+    L_INDEX: 0,
+    THUMB: 0,
+    R_INDEX: 0,
+    R_MIDDLE: 0,
+    R_RING: 0,
+    R_PINKY: 0,
+  };
+
+  for (const row of layout.rows) {
+    for (const keyDef of row) {
+      if (!keyDef.isModifier) {
+        fingerKeyCounts[keyDef.finger] += 1;
+      }
+      if (keyDef.homing) {
+        homingLabels.push(keyDef.label);
+      }
+      if (keyDef.row === 2 && !keyDef.isModifier) {
+        homeRowKeys.push(keyDef.label);
+      }
+    }
+  }
+
+  // Determine the resting home-row anchor key for each finger
+  const homeRow = layout.rows[2] ?? [];
+  const findHomeLabel = (code: string, fallback: string): string => {
+    const found = homeRow.find((item) => item.code === code);
+    return found ? found.label : fallback;
+  };
+  const fingerHomeKeys: Record<FingerId, string> = {
+    L_PINKY: findHomeLabel('KeyA', 'A'),
+    L_RING: findHomeLabel('KeyS', 'S'),
+    L_MIDDLE: findHomeLabel('KeyD', 'D'),
+    L_INDEX: findHomeLabel('KeyF', 'F'),
+    THUMB: 'Espaço',
+    R_INDEX: findHomeLabel('KeyJ', 'J'),
+    R_MIDDLE: findHomeLabel('KeyK', 'K'),
+    R_RING: findHomeLabel('KeyL', 'L'),
+    R_PINKY: findHomeLabel('Semicolon', ';'),
+  };
+
+  const distinctiveKeys: DistinctiveKeyHighlight[] = [];
+  for (const spec of DISTINCTIVE_KEY_SPECS[layoutId]) {
+    const keyDef = getKeyByCode(layoutId, spec.code);
+    if (!keyDef) continue;
+    distinctiveKeys.push({
+      code: keyDef.code,
+      display: keyDef.label,
+      shifted: keyDef.shifted,
+      finger: FINGER_META[keyDef.finger],
+      note: spec.note,
+    });
+  }
+
+  return {
+    layoutId,
+    homingLabels,
+    homeRowKeys,
+    distinctiveKeys,
+    fingerKeyCounts,
+    fingerHomeKeys,
+  };
+}
+

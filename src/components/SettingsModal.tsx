@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Music, RotateCcw, Sliders, Volume2, VolumeX } from 'lucide-react';
+import { Keyboard, Music, RotateCcw, Sliders, Volume2, VolumeX } from 'lucide-react';
 import {
   CANVAS_PALETTES,
   CanvasPaletteId,
@@ -28,6 +28,7 @@ interface SettingsModalProps {
   onSelectLayout: (layout: LayoutId) => void;
   onSelectGuideMode: (mode: GuideMode) => void;
   onOpenAudioArchive: () => void;
+  onOpenCheatSheet: () => void;
 }
 
 const CLICK_PROFILES: { id: ClickProfile; label: string }[] = [
@@ -74,6 +75,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectLayout,
   onSelectGuideMode,
   onOpenAudioArchive,
+  onOpenCheatSheet,
 }) => {
   useEffect(() => {
     if (!open) return;
@@ -461,7 +463,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* 3. Keyboard & Ergonomics */}
           <section className="flex flex-col gap-3.5 border-t border-[#B8925A]/20 pt-4">
-            <h3 className="text-sm font-semibold text-[#F2ECE0]">Teclado e Guia de Dedos</h3>
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold text-[#F2ECE0]">Teclado e Guia de Dedos</h3>
+              <button
+                type="button"
+                onClick={onOpenCheatSheet}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4A855] hover:text-[#F2CF83] cursor-pointer whitespace-nowrap"
+              >
+                <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Abrir Mapa de Teclas</span>
+              </button>
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="flex flex-col gap-2">

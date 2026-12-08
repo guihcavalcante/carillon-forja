@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Film, Flame, Infinity as InfinityIcon, Music, Settings } from 'lucide-react';
+import { Calendar, Film, Flame, Infinity as InfinityIcon, Keyboard, Music, Settings } from 'lucide-react';
 import {
   KEYBOARD_LAYOUTS,
   LAYOUT_ORDER,
@@ -35,6 +35,7 @@ interface TitleOverlayProps {
   onOpenSavedReplays: () => void;
   onOpenAudioArchive: () => void;
   onOpenSettings: () => void;
+  onOpenCheatSheet: () => void;
 }
 
 const MODE_OPTIONS: Array<{
@@ -67,6 +68,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onOpenSavedReplays,
   onOpenAudioArchive,
   onOpenSettings,
+  onOpenCheatSheet,
 }) => {
   const [showActs, setShowActs] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -231,11 +233,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
           {/* Physical Keyboard Layout Selector */}
           <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs text-[#ABA395]">
+            <div className="flex items-center justify-between gap-2 text-xs text-[#ABA395]">
               <span className="font-medium text-[#D7D0C3]">Layout do Teclado Físico</span>
-              <span className="font-mono text-[#D4A855]">
-                Base: {getHomingKeysLabel(layoutId)}
-              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenCheatSheet();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1A1F2B] hover:bg-[#242B3B] border border-[#B8925A]/35 text-[11px] font-semibold text-[#F2CF83] transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#F2CF83]"
+              >
+                <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Mapa de Teclas</span>
+              </button>
             </div>
 
             <div
@@ -266,8 +276,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 );
               })}
             </div>
-            <div className="text-xs text-[#968E80] flex items-center gap-2">
+            <div className="text-xs text-[#968E80] flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>{currentLayout.name}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[#D4A855]">
+                Base: {getHomingKeysLabel(layoutId)}
+              </span>
               <span aria-hidden="true">·</span>
               <span>{currentLayout.regionNote}</span>
             </div>

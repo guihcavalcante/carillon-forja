@@ -359,3 +359,59 @@ test('Seeded match replay reproduces exact score, HP, misses, and mid-run seek s
   assert.deepEqual(st.keyMisses, live.keyMisses);
 });
 
+test('Keyboard cheat-sheet helpers resolve homing keys, finger counts, opposite-hand Shift, and layout highlights for all layouts', async () => {
+  const {
+    FINGER_ORDER,
+    LAYOUT_ORDER,
+    getKeyByCode,
+    getLayoutCheatSheetSummary,
+    getOppositeShiftInfo,
+  } = await import('./layouts');
+
+  for (const layoutId of LAYOUT_ORDER) {
+    const summary = getLayoutCheatSheetSummary(layoutId);
+    assert.equal(summary.homingLabels.length, 2, `${layoutId} must have 2 homing keys`);
+    assert.ok(summary.homeRowKeys.length >= 10, `${layoutId} must have at least 10 home row keys`);
+    assert.equal(summary.distinctiveKeys.length, 4, `${layoutId} must expose 4 distinctive highlights`);
+
+    for (const highlight of summary.distinctiveKeys) {
+      const lookup = getKeyByCode(layoutId, highlight.code);
+      assert.ok(lookup, `${layoutId} distinctive key ${highlight.code} must exist in layout`);
+    }
+
+    for (const finger of FINGER_ORDER) {
+      assert.ok(
+        summary.fingerKeyCounts[finger] >= 1,
+        `${layoutId} finger ${finger} must own at least 1 character key`
+      );
+      assert.ok(summary.fingerHomeKeys[finger].length > 0);
+    }
+  }
+
+  // Spot-check layout-specific differences
+  const abnt2 = getLayoutCheatSheetSummary('pt-br-abnt2');
+  assert.deepEqual(abnt2.homingLabels, ['F', 'J']);
+  assert.equal(abnt2.fingerHomeKeys.R_PINKY, 'Ç');
+  assert.equal(getKeyByCode('pt-br-abnt2', 'Semicolon')?.unshifted, 'ç');
+
+  const isoUk = getLayoutCheatSheetSummary('iso-uk');
+  assert.equal(getKeyByCode('iso-uk', 'Digit3')?.shifted, '£');
+  assert.equal(getKeyByCode('iso-uk', 'Quote')?.shifted, '@');
+  assert.deepEqual(isoUk.homingLabels, ['F', 'J']);
+
+  const dvorak = getLayoutCheatSheetSummary('us-dvorak');
+  assert.deepEqual(dvorak.homingLabels, ['U', 'H']);
+  assert.equal(dvorak.fingerHomeKeys.L_INDEX, 'U');
+  assert.equal(dvorak.fingerHomeKeys.R_INDEX, 'H');
+
+  // Opposite-hand Shift ergonomics rule
+  const leftKey = getKeyByCode('us-ansi', 'KeyF');
+  const rightKey = getKeyByCode('us-ansi', 'KeyJ');
+  const spaceKey = getKeyByCode('us-ansi', 'Space');
+  assert.ok(leftKey && rightKey && spaceKey);
+  assert.equal(getOppositeShiftInfo(leftKey)?.shiftCode, 'ShiftRight');
+  assert.equal(getOppositeShiftInfo(rightKey)?.shiftCode, 'ShiftLeft');
+  assert.equal(getOppositeShiftInfo(spaceKey), null);
+});
+
+
